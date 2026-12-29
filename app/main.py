@@ -52,7 +52,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="CodeArena Judge API", version="4.0.0", lifespan=lifespan)
+app = FastAPI(title="CodeArena Judge API", version="4.1.0", lifespan=lifespan)
 app.include_router(platform_mod.router)
 
 
@@ -240,7 +240,7 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "4.0.0",
+    return {"status": "ok", "service": "codearena-judge", "version": "4.1.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),

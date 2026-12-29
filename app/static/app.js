@@ -26,7 +26,7 @@ function esc(s) {
 function toast(message, isError = false) {
   const el = document.createElement("div");
   el.className = "toast" + (isError ? " error" : "");
-  el.textContent = message;
+  el.innerHTML = icon(isError ? "bolt" : "check", 16) + `<span>${esc(message)}</span>`;
   $("#toasts").appendChild(el);
   setTimeout(() => el.remove(), 4200);
 }
@@ -79,7 +79,63 @@ function renderMarkdown(text) {
   }).join("");
 }
 function loading(label = "Loading…") {
-  appEl.innerHTML = `<div class="page-loading">${esc(label)}</div>`;
+  appEl.innerHTML = `<div class="skeleton-wrap" aria-label="${esc(label)}">
+    <div class="sk sk-title"></div><div class="sk sk-line w60"></div>
+    <div class="sk-grid"><div class="sk sk-card"></div><div class="sk sk-card"></div>
+    <div class="sk sk-card"></div></div><div class="sk sk-block"></div></div>`;
+}
+const ICONS = {
+  terminal:'<path d="M4 17l6-6-6-6M12 19h8"/>',
+  shield:'<path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/>',
+  chart:'<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
+  trophy:'<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M7 6H4a1 1 0 0 0-1 1c0 2 1.5 3.5 4 3.5M17 6h3a1 1 0 0 1 1 1c0 2-1.5 3.5-4 3.5"/>',
+  bolt:'<path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/>',
+  check:'<path d="M4 12.5l5 5L20 6.5"/>',
+  play:'<path d="M7 4.5v15l13-7.5-13-7.5z"/>',
+  flame:'<path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-.5-1.8S16 10 16 13a4.5 4.5 0 0 1-9 0c0-4 4-6 5-10z"/>',
+  target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>',
+  layers:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
+};
+function icon(name, size = 18) {
+  return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"
+    aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+function celebrate() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const c = document.createElement("canvas"); c.className = "confetti-canvas";
+  document.body.appendChild(c);
+  const ctx = c.getContext("2d");
+  c.width = innerWidth; c.height = innerHeight;
+  const colors = ["#2ee6a8", "#7dd3fc", "#fbbf24", "#e6ebf2", "#a78bfa"];
+  const parts = Array.from({ length: 110 }, () => ({
+    x: innerWidth / 2 + (Math.random() - .5) * 420, y: innerHeight * .32,
+    vx: (Math.random() - .5) * 11, vy: -(4 + Math.random() * 8),
+    w: 5 + Math.random() * 6, h: 3 + Math.random() * 5,
+    r: Math.random() * Math.PI, vr: (Math.random() - .5) * .3,
+    col: colors[Math.floor(Math.random() * colors.length)] }));
+  let t = 0;
+  (function frame() {
+    ctx.clearRect(0, 0, c.width, c.height); t++;
+    for (const q of parts) {
+      q.x += q.vx; q.y += q.vy; q.vy += .32; q.vx *= .99; q.r += q.vr;
+      ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.r);
+      ctx.globalAlpha = Math.max(0, 1 - t / 95); ctx.fillStyle = q.col;
+      ctx.fillRect(-q.w / 2, -q.h / 2, q.w, q.h); ctx.restore();
+    }
+    if (t < 100) requestAnimationFrame(frame); else c.remove();
+  })();
+}
+function animateCounts(root = document) {
+  $$("[data-count]", root).forEach(el => {
+    const target = Number(el.dataset.count); if (!isFinite(target)) return;
+    const t0 = performance.now();
+    (function tick(now) {
+      const k = Math.min(1, (now - t0) / 900);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(tick);
+    })(t0);
+  });
 }
 function requireLogin(next) {
   if (state.user) return true;
@@ -134,83 +190,132 @@ async function refreshSession() {
 async function viewHome() {
   appEl.className = "app";
   loading();
-  let problems = [], board = [], health = null;
+  let problems = [], board = [], health = null, contests = [];
   try {
-    [health, { problems }, { leaderboard: board }] = await Promise.all([
-      api("/api/health"), api("/api/problems"), api("/api/leaderboard?limit=5")]);
+    [health, { problems }, { leaderboard: board }, { contests }] = await Promise.all([
+      api("/api/health"), api("/api/problems"), api("/api/leaderboard?limit=5"),
+      api("/api/contests").catch(() => ({ contests: [] }))]);
   } catch (e) { toast(e.message, true); }
   const byDiff = d => problems.filter(p => p.difficulty === d).length;
-  const langs = (health?.languages || []).filter(l => l.available)
-    .map(l => l.label).join(" · ");
+  const solved = problems.filter(p => p.user_status === "solved").length;
+  const liveContest = contests.find(c => c.status === "running") ||
+    contests.find(c => c.status === "upcoming");
+  const feat = (ic, title, body) => `
+    <div class="card feature-card reveal"><span class="feature-icon">${icon(ic, 22)}</span>
+      <h3>${title}</h3><p>${body}</p></div>`;
   appEl.innerHTML = `
   <section class="hero">
-    <div class="hero-eyebrow">Professional Online Judge</div>
-    <h1>Practice. Submit. <em>Prove it.</em></h1>
-    <p>Paste code in any of five languages — CodeArena detects it, runs it
-       live in a real terminal, and judges it on visible + hidden tests.
-       Every verdict is earned.</p>
-    <div class="hero-actions">
-      <a class="btn btn-primary" href="#/problems">Start solving →</a>
-      ${state.user
-        ? `<a class="btn" href="#/profile">My progress</a>`
-        : `<a class="btn" href="#/register">Create free account</a>`}
-      ${state.user?.role === "admin"
-        ? `<a class="btn" href="#/admin">Open Admin Studio</a>` : ""}
+    <div class="hero-glow" aria-hidden="true"></div>
+    <div class="hero-copy">
+      <div class="hero-eyebrow"><span class="pulse-dot"></span> Live judge · ${problems.length} problems · 5 languages</div>
+      <h1>Practice. Submit.<br><em>Prove it.</em></h1>
+      <p>Paste code in any language — CodeArena detects it, runs it live in a
+         real terminal, and judges every submission on the server.
+         No setup. No excuses. Every verdict is earned.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="#/problems">${icon("play", 16)} Start solving</a>
+        ${state.user
+          ? `<a class="btn btn-lg" href="#/contests">${icon("trophy", 16)} Enter a contest</a>`
+          : `<a class="btn btn-lg" href="#/register">Create free account</a>`}
+      </div>
+      <div class="hero-trust">
+        <span>${icon("check", 14)} Auto language detection</span>
+        <span>${icon("check", 14)} Live streaming terminal</span>
+        <span>${icon("check", 14)} Contests with rating</span>
+      </div>
     </div>
-    <div class="hero-code"><span class="s">$</span> g++ -O2 -std=c++17 -o solution solution.cpp
-<span class="s">$</span> ./solution
-8
-<span class="ok">✓ Accepted</span> · 5/5 tests · 42 ms
-<span class="s">language auto-detected · C++17 · 99%</span></div>
+    <div class="hero-terminal" aria-hidden="true">
+      <div class="term-head"><span class="term-dots"><i></i><i></i><i></i></span>
+        <span class="term-title">codearena — judge terminal</span>
+        <span class="term-live">LIVE</span></div>
+      <div class="term-body" id="heroTerm"></div>
+    </div>
   </section>
 
+  ${liveContest ? `<a class="contest-banner reveal" href="#/contest/${liveContest.id}">
+      <span class="cb-icon">${icon("trophy", 24)}</span>
+      <span class="cb-text"><strong>${esc(liveContest.title)}</strong>
+        <small>${liveContest.status === "running" ? "Running now — leaderboard is live"
+          : "Starting soon — register your spot"}</small></span>
+      <span class="cb-cta">${liveContest.status === "running" ? "Join contest" : "View contest"} →</span>
+    </a>` : ""}
+
   <div class="stat-grid">
-    <div class="stat-card"><div class="num">${problems.length}</div><div class="label">Published problems</div></div>
-    <div class="stat-card"><div class="num">${byDiff("Easy")} / ${byDiff("Medium")} / ${byDiff("Hard")}</div><div class="label">Easy / Medium / Hard</div></div>
-    <div class="stat-card"><div class="num">${(health?.languages || []).filter(l => l.available).length} languages</div><div class="label">${esc(langs || "judge offline")}</div></div>
-    <div class="stat-card"><div class="num">${board.reduce((a, b) => a + b.solved, 0)}</div><div class="label">Problems solved by the community</div></div>
+    <div class="stat-card reveal"><div class="num" data-count="${problems.length}">0</div>
+      <div class="label">Published problems</div>
+      <div class="diff-bar"><i class="db-easy" style="width:${problems.length ? byDiff("Easy") / problems.length * 100 : 0}%"></i><i class="db-med" style="width:${problems.length ? byDiff("Medium") / problems.length * 100 : 0}%"></i><i class="db-hard" style="width:${problems.length ? byDiff("Hard") / problems.length * 100 : 0}%"></i></div>
+      <div class="label small">${byDiff("Easy")} Easy · ${byDiff("Medium")} Medium · ${byDiff("Hard")} Hard</div></div>
+    <div class="stat-card reveal"><div class="num">5</div><div class="label">Languages judged</div>
+      <div class="lang-pills">${["Python", "JavaScript", "C++", "C", "Java"].map(l => `<span>${l}</span>`).join("")}</div></div>
+    <div class="stat-card reveal"><div class="num" data-count="${solved}">0</div>
+      <div class="label">${state.user ? "Solved by you" : "Your solved count"}</div>
+      <div class="label small">${state.user ? "Keep the streak alive" : "Log in to track progress"}</div></div>
+    <div class="stat-card reveal"><div class="num" data-count="${board.reduce((a, b) => a + b.solved, 0)}">0</div>
+      <div class="label">Community solves</div>
+      <div class="label small">Across all coders</div></div>
   </div>
 
   <div class="feature-grid">
-    <div class="card feature-card">
-      <h3>Live terminal, real errors</h3>
-      <p>Code streams into a real terminal as it runs — compile steps,
-         output line by line, type stdin while it runs, stop it anytime.
-         Errors come back with type, message and the exact line highlighted.</p></div>
-    <div class="card feature-card">
-      <h3>Admin problem studio</h3>
-      <p>Create problems with visible + hidden test cases, publish or keep
-         drafts, and bulk-import whole problem sets from a templated PDF
-         with a review-before-publish preview.</p></div>
-    <div class="card feature-card">
-      <h3>Progress that shows</h3>
-      <p>Solved counts by difficulty, streaks, submission history and a
-         live leaderboard — your practice, measured.</p></div>
+    ${feat("terminal", "Live terminal, real errors",
+      "Code streams into a real terminal as it runs — compile steps, output line by line, type stdin while it runs, stop it anytime. Errors return with type, message and the exact line highlighted.")}
+    ${feat("bolt", "Detected, not selected",
+      "Paste Python, C++, Java, JavaScript or C — the judge recognises the language from your code and switches highlighting instantly. Zero configuration.")}
+    ${feat("chart", "Progress that shows",
+      "Runtime percentile, streaks, heatmap, badges, contest rating and a live leaderboard — your practice, measured like a sport.")}
   </div>
 
   <div class="grid-2">
-    <section class="card">
-      <div class="section-head"><h2>Featured problems</h2>
-        <a href="#/problems">View all →</a></div>
+    <section class="card reveal">
+      <div class="section-head"><h2>Featured problems</h2><a href="#/problems">View all →</a></div>
       ${problems.slice(0, 5).map(p => `
-        <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border-soft)">
-          <span class="${p.user_status === "solved" ? "status-solved" : "status-none"}">
-            ${p.user_status === "solved" ? "✓" : "○"}</span>
-          <a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
-          <span style="margin-left:auto">${badge(p.difficulty)}</span>
-        </div>`).join("") || '<p class="empty-state">No problems yet.</p>'}
+        <a class="feat-row" href="#/problem/${esc(p.slug)}">
+          <span class="status-orb ${p.user_status || "none"}">${p.user_status === "solved" ? icon("check", 13) : ""}</span>
+          <span class="feat-title">${esc(p.title)}<small>${esc(p.tags.slice(0, 2).join(" · "))}</small></span>
+          ${badge(p.difficulty)}
+        </a>`).join("") || '<p class="empty-state">No problems yet.</p>'}
     </section>
-    <section class="card">
-      <div class="section-head"><h2>Top solvers</h2>
-        <a href="#/leaderboard">Leaderboard →</a></div>
+    <section class="card reveal">
+      <div class="section-head"><h2>Top solvers</h2><a href="#/leaderboard">Leaderboard →</a></div>
       ${board.length ? board.map(e => `
-        <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border-soft)">
-          <span class="rank-medal">#${e.rank}</span>
-          <strong>${esc(e.display_name)}</strong>
-          <span style="margin-left:auto;color:var(--muted)">${e.solved} solved</span>
+        <div class="feat-row static">
+          <span class="rank-orb rank-${e.rank}">${e.rank}</span>
+          <span class="feat-title">${esc(e.display_name)}<small>${e.submissions} submissions</small></span>
+          <span class="solved-count">${e.solved} solved</span>
         </div>`).join("") : '<p class="empty-state">No solvers yet — be the first.</p>'}
     </section>
   </div>`;
+  animateCounts(appEl);
+  // Animated hero terminal: types a real judge session, loops.
+  const term = $("#heroTerm");
+  if (term) {
+    const lines = [
+      ['<span class="t-dim">$</span> <span class="t-cmd">g++ -O2 -std=c++17 -o solution solution.cpp</span>', 500],
+      ['<span class="t-dim">$</span> <span class="t-cmd">./solution</span>', 420],
+      ['<span class="t-out">8</span>', 650],
+      ['<span class="t-ok">✓ Accepted</span> <span class="t-dim">· 42 ms · beats 91% of submissions</span>', 800],
+      ['<span class="t-detect">language auto-detected · C++17 · 99% confidence</span>', 700],
+      ['<span class="t-dim">runtime percentile updated · streak +1 day</span>', 1500],
+    ];
+    let alive = true;
+    const obs = new MutationObserver(() => { if (!document.contains(term)) { alive = false; obs.disconnect(); } });
+    obs.observe(document.body, { childList: true, subtree: true });
+    (async () => {
+      while (alive && document.contains(term)) {
+        term.innerHTML = "";
+        for (const [html, wait] of lines) {
+          if (!alive || !document.contains(term)) return;
+          const div = document.createElement("div");
+          div.className = "term-line"; div.innerHTML = html;
+          term.appendChild(div);
+          await new Promise(r => setTimeout(r, wait));
+        }
+        const cur = document.createElement("div");
+        cur.className = "term-line"; cur.innerHTML = '<span class="t-dim">$</span> <span class="term-caret"></span>';
+        term.appendChild(cur);
+        await new Promise(r => setTimeout(r, 2600));
+      }
+    })();
+  }
 }
 
 /* ---------------- problems list ---------------- */
@@ -221,9 +326,15 @@ async function viewProblems() {
   try { data = await api("/api/problems"); }
   catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
   const all = data.problems;
+  const solvedCount = all.filter(p => p.user_status === "solved").length;
   appEl.innerHTML = `
-    <div class="section-head"><div><h1>Problems</h1>
-      <p>${all.length} published · solve in Python, JavaScript, C++, C or Java</p></div></div>
+    <div class="section-head"><div><div class="page-eyebrow">Problem set</div><h1>Problems</h1>
+      <p>${all.length} published · solve in Python, JavaScript, C++, C or Java</p></div>
+      ${state.user ? `<div class="solved-ring-wrap">
+        <svg class="solved-ring" viewBox="0 0 64 64"><circle cx="32" cy="32" r="27" class="ring-track"/>
+        <circle cx="32" cy="32" r="27" class="ring-fill" stroke-dasharray="${all.length ? solvedCount / all.length * 169.6 : 0} 169.6"/></svg>
+        <span class="ring-center"><strong>${solvedCount}</strong><small>/ ${all.length}</small></span>
+        <span class="ring-label">solved</span></div>` : ""}</div>
     <div class="toolbar">
       <input class="input search" id="probSearch" type="search"
              placeholder="Search by title, slug or tag…">
@@ -256,18 +367,17 @@ async function viewProblems() {
       (!tag || p.tags.includes(tag)) &&
       (!company || (p.company_tags || []).includes(company)) &&
       (!q || (p.title + " " + p.slug + " " + p.tags.join(" ")).toLowerCase().includes(q)));
-    $("#probRows").innerHTML = rows.map(p => `<tr>
-      <td class="${p.user_status === "solved" ? "status-solved"
-        : p.user_status === "attempted" ? "status-attempted" : "status-none"}"
-        title="${p.user_status || "not attempted"}">
-        ${p.user_status === "solved" ? "✓" : p.user_status === "attempted" ? "◐" : "○"}</td>
-      <td><a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
-          <div style="color:var(--faint);font-size:12.5px">${esc(p.slug)}</div></td>
+    $("#probRows").innerHTML = rows.map((p, i) => `<tr class="prob-row" style="animation-delay:${Math.min(i, 14) * 28}ms">
+      <td title="${p.user_status || "not attempted"}">
+        <span class="status-orb ${p.user_status || "none"}">${p.user_status === "solved" ? icon("check", 13) : p.user_status === "attempted" ? '<i class="half-dot"></i>' : ""}</span></td>
+      <td><a class="prob-title" href="#/problem/${esc(p.slug)}">${esc(p.title)}</a>
+          <div class="prob-slug">${esc(p.slug)}</div></td>
       <td>${badge(p.difficulty)}</td>
-      <td>${p.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join(" ")}
-          ${(p.company_tags || []).map(t => `<span class="badge badge-company">${esc(t)}</span>`).join(" ")}</td>
-      <td>${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</td>
-      <td>${p.submissions}</td></tr>`).join("");
+      <td><span class="tag-cloud">${p.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join(" ")}
+          ${(p.company_tags || []).map(t => `<span class="badge badge-company">${esc(t)}</span>`).join(" ")}</span></td>
+      <td>${p.acceptance_rate === null ? '<span class="muted">—</span>' :
+        `<span class="acc-cell"><span class="acc-bar"><i style="width:${p.acceptance_rate}%"></i></span>${p.acceptance_rate}%</span>`}</td>
+      <td class="muted">${p.submissions}</td></tr>`).join("");
     $("#probEmpty").hidden = rows.length > 0;
   };
   $("#probSearch").oninput = render;
@@ -430,13 +540,18 @@ function initEditor(initialCode, language, onChange) {
         { token: "keyword", foreground: "7ee2c0" },
         { token: "string", foreground: "e8c07d" },
         { token: "number", foreground: "f0a35e" },
+        { token: "type", foreground: "7dd3fc" },
+        { token: "function", foreground: "a5d6ff" },
+        { token: "variable", foreground: "d6deeb" },
+        { token: "operator", foreground: "89ddff" },
       ],
       colors: {
-        "editor.background": "#0b0f16",
+        "editor.background": "#0a0f18",
         "editor.foreground": "#d6deeb",
         "editorLineNumber.foreground": "#3d4a61",
         "editorLineNumber.activeForeground": "#98a4b5",
-        "editor.lineHighlightBackground": "#121926",
+        "editor.lineHighlightBackground": "#101a2a",
+        "editor.lineHighlightBorder": "#16233a",
         "editorCursor.foreground": "#2fbf8f",
         "editor.selectionBackground": "#264f78",
         "editorIndentGuide.background1": "#1a222e",
@@ -603,15 +718,12 @@ function testCardHtml(t, index, kind) {
     <div class="tc-head">
       <span class="tc-status-icon">${icon}</span>
       <strong>${kind === "custom" ? "Custom" : "Test"} ${index + 1}</strong>
-      <span class="badge ${kind === "hidden" ? "badge-hidden" : "badge-visible"}">
-        ${kind === "hidden" ? "hidden" : kind}</span>
+      ${kind === "custom" ? '<span class="badge badge-company">custom</span>' : ""}
       <span class="tc-meta">${st.runtime_ms != null ? st.runtime_ms + " ms" : status}</span>
       ${kind === "custom" ? `<button class="icon-btn" data-del-custom="${index}"
         title="Remove custom test">✕</button>` : ""}
     </div>
-    ${kind === "hidden"
-      ? '<p class="tc-hidden-note">Hidden test — input and expected output stay on the server.</p>'
-      : `<div class="io-grid">
+    ${`<div class="io-grid">
            <div><div class="io-label">Input</div><pre>${esc(t.input)}</pre></div>
            <div><div class="io-label">Expected</div><pre>${esc(t.output)}</pre></div>
          </div>
@@ -626,10 +738,9 @@ function renderTestPanel(problem) {
   const box = $("#tab-tests");
   if (!box) return;
   const visible = problem.visible_tests || [];
-  const hiddenCount = problem.hidden_test_count || 0;
   box.innerHTML = `
     <div class="tc-toolbar">
-      <span>${visible.length} visible · ${hiddenCount} hidden · ${ws.customTests.length} custom</span>
+      <span>${visible.length} test case${visible.length === 1 ? "" : "s"}${ws.customTests.length ? ` · ${ws.customTests.length} custom` : ""}</span>
       <button class="btn btn-ghost btn-sm" id="addCustomTest">+ Custom test</button>
     </div>
     <div id="customTestForm" hidden>
@@ -642,9 +753,7 @@ function renderTestPanel(problem) {
       <button class="btn btn-primary btn-sm" id="saveCustomTest">Add test case</button>
     </div>
     ${visible.map((t, i) => testCardHtml(t, i, "visible")).join("")}
-    ${ws.customTests.map((t, i) => testCardHtml(t, i, "custom")).join("")}
-    ${Array.from({ length: hiddenCount }, (_, i) =>
-      testCardHtml({}, i, "hidden")).join("")}`;
+    ${ws.customTests.map((t, i) => testCardHtml(t, i, "custom")).join("")}`;
   $("#addCustomTest").onclick = () => { $("#customTestForm").hidden = false; };
   $("#saveCustomTest").onclick = () => {
     ws.customTests.push({ input: $("#ctInput").value, output: $("#ctOutput").value });
@@ -679,22 +788,29 @@ function renderResult(result, mode) {
   const box = $("#tab-result");
   if (!box) return;
   const verdict = result.verdict || "—";
+  const accepted = verdict === "Accepted" || verdict === "OK";
   box.innerHTML = `
-    <div class="result-summary">
-      <span class="big ${verdictClass(verdict)}">
-        ${verdict === "Accepted" || verdict === "OK" ? "✓" : "✗"} ${esc(verdict)}</span>
-      ${result.total != null
-        ? `<span><strong>${result.passed}/${result.total}</strong> tests passed</span>` : ""}
-      <span class="muted">${result.runtime_ms ?? 0} ms</span>
-      ${result.memory_kb ? `<span class="muted">${(result.memory_kb / 1024).toFixed(1)} MB peak</span>` : ""}
-      ${mode === "submit" ? '<span class="badge badge-hidden">hidden tests enforced</span>' : ""}
+    <div class="result-summary ${accepted ? "result-accepted" : "result-failed"}">
+      <span class="verdict-orb">${icon(accepted ? "check" : "bolt", 22)}</span>
+      <span class="result-main">
+        <span class="big ${verdictClass(verdict)}">${esc(verdict)}</span>
+        <span class="result-sub">${accepted
+          ? "Your solution passed the judge. Beautifully done."
+          : mode === "submit" ? "Not quite — check the test cases and try again."
+          : "See the failing test case below."}</span>
+      </span>
+      <span class="result-stats">
+        <span><strong>${result.runtime_ms ?? 0} ms</strong><small>runtime</small></span>
+        ${result.memory_kb ? `<span><strong>${(result.memory_kb / 1024).toFixed(1)} MB</strong><small>peak memory</small></span>` : ""}
+      </span>
       ${result.message ? `<span class="warn-text">${esc(result.message)}</span>` : ""}
     </div>
     ${errorsHtml(result.errors)}
     ${percentileHtml(result.percentile)}
-    <p class="muted small">Full output is in the Terminal tab. ` +
-    `Per-test detail is in the Test Cases tab.</p>`;
+    <p class="muted small">Full output is in the Terminal tab.
+    Per-test detail is in the Test Cases tab.</p>`;
   wireErrorJumps(box);
+  if (accepted && mode === "submit") celebrate();
 }
 
 /* ---------- execution streaming ---------- */
@@ -770,8 +886,8 @@ async function startExecution(mode, problem) {
       if (result.errors?.length) showErrorMarkers(result.errors);
       if (mode === "submit") {
         toast(result.verdict === "Accepted"
-          ? `Accepted! ${result.passed}/${result.total} tests in ${result.runtime_ms} ms.`
-          : `${result.verdict} — ${result.passed}/${result.total} tests passed.`,
+          ? `Accepted in ${result.runtime_ms} ms.`
+          : `${result.verdict} — review the test cases and retry.`,
           result.verdict !== "Accepted");
         switchBottomTab("result");
       }
@@ -797,19 +913,17 @@ async function startExecution(mode, problem) {
     termWrite((e.errors?.[0]?.summary || "Runtime error") + "\n", "err");
   });
   on("test_start", e => {
-    const kind = e.visible
-      ? (e.index <= visibleCount ? "visible" : "custom") : "hidden";
-    const idx = e.visible && e.index > visibleCount
-      ? e.index - visibleCount - 1 : e.index - 1;
+    if (!e.visible) return;  // server-side tests never surface in the UI
+    const kind = e.index <= visibleCount ? "visible" : "custom";
+    const idx = e.index > visibleCount ? e.index - visibleCount - 1 : e.index - 1;
     ws.testStates[`${kind}-${idx}`] = { status: "running" };
     renderTestPanel(problem);
-    termWrite(`Test ${e.index}/${e.total}${e.visible ? "" : " (hidden)"} running…\n`, "dim");
+    termWrite(`Test ${e.index} running…\n`, "dim");
   });
   on("test_result", e => {
-    const kind = e.visible
-      ? (e.index <= visibleCount ? "visible" : "custom") : "hidden";
-    const idx = e.visible && e.index > visibleCount
-      ? e.index - visibleCount - 1 : e.index - 1;
+    if (!e.visible) return;
+    const kind = e.index <= visibleCount ? "visible" : "custom";
+    const idx = e.index > visibleCount ? e.index - visibleCount - 1 : e.index - 1;
     ws.testStates[`${kind}-${idx}`] = {
       status: e.status, runtime_ms: e.runtime_ms,
       actual: e.actual, stderr: e.stderr };
@@ -909,8 +1023,6 @@ async function viewProblem(slug) {
           ${(problem.company_tags || []).map(t =>
             `<span class="badge badge-company">${esc(t)}</span>`).join("")}
           <span class="badge badge-tag">${problem.time_limit_ms} ms limit</span>
-          <span class="badge badge-tag">${problem.visible_test_count} visible +
-            ${problem.hidden_test_count} hidden tests</span>
           ${problem.user_status === "solved" ? '<span class="badge badge-visible">✓ Solved</span>' : ""}
           ${problem.acceptance_rate !== null
             ? `<span class="badge badge-tag">${problem.acceptance_rate}% acceptance</span>` : ""}
@@ -964,9 +1076,9 @@ async function viewProblem(slug) {
         </div>
         <button class="icon-btn" id="fullscreenBtn" title="Fullscreen workspace">⛶</button>
         <button class="btn btn-stop" id="stopBtn" hidden>■ Stop</button>
-        <button class="btn btn-run" id="runBtn" title="Run visible + custom tests (Ctrl+Enter)">▶ Run</button>
+        <button class="btn btn-run" id="runBtn" title="Run test cases (Ctrl+Enter)">${icon("play", 14)} Run</button>
         <button class="btn btn-submit" id="submitBtn"
-          title="Submit against visible + hidden tests (Ctrl+Shift+Enter)">Submit</button>
+          title="Submit your solution (Ctrl+Shift+Enter)">Submit</button>
       </div>
       <div class="editor-wrap">
         <div id="monacoEditor"></div>
@@ -996,8 +1108,9 @@ async function viewProblem(slug) {
           <div id="terminalMount" class="terminal-mount"></div>
         </div>
         <div class="bottom-body" id="tab-result" hidden>
-          <p class="empty-state">Run the visible tests or Submit to be judged
-            on visible + hidden tests. Errors will appear here with line numbers.</p>
+          <div class="result-empty">${icon("target", 30)}
+            <strong>Your verdict will appear here</strong>
+            <span>Run the test cases, or Submit when you are confident.</span></div>
         </div>
         <div class="bottom-body" id="tab-subs" hidden>
           <div class="empty-state">Loading submissions…</div></div>
@@ -1048,11 +1161,11 @@ async function viewProblem(slug) {
         `/api/submissions?problem_slug=${encodeURIComponent(slug)}`);
       box.innerHTML = submissions.length ? `
         <table class="data"><thead><tr><th>Verdict</th><th>Language</th>
-          <th>Tests</th><th>Runtime</th><th>When</th></tr></thead>
+          <th>Runtime</th><th>When</th></tr></thead>
         <tbody>${submissions.map(s => `<tr>
           <td class="${verdictClass(s.verdict)}">${esc(s.verdict)}</td>
           <td>${esc(LANG_LABELS[s.language] || s.language)}</td>
-          <td>${s.passed}/${s.total}</td><td>${s.runtime_ms} ms</td>
+          <td>${s.runtime_ms} ms</td>
           <td class="muted">${fmtDate(s.created_at)}</td></tr>`).join("")}
         </tbody></table>`
         : '<p class="empty-state">No submissions for this problem yet.</p>';
@@ -1214,7 +1327,7 @@ async function viewProfile() {
   <div class="stat-grid">
     <div class="stat-card"><div class="num">${p.submissions_total}</div><div class="label">Total submissions</div></div>
     <div class="stat-card"><div class="num">${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</div><div class="label">Acceptance rate</div></div>
-    <div class="stat-card"><div class="num">${p.streak_days}</div><div class="label">Day streak</div></div>
+    <div class="stat-card streak-card"><div class="num">${icon("flame", 26)} ${p.streak_days}</div><div class="label">Day streak</div></div>
     <div class="stat-card"><div class="num">${p.active_days}</div><div class="label">Active days</div></div>
   </div>
   <div class="grid-2">
@@ -1226,11 +1339,10 @@ async function viewProfile() {
     </section>
     <section class="card"><h2 style="margin-bottom:14px">Recent submissions</h2>
       ${p.recent_submissions.length ? `<table class="data"><thead><tr>
-        <th>Problem</th><th>Verdict</th><th>Tests</th><th>When</th></tr></thead>
+        <th>Problem</th><th>Verdict</th><th>When</th></tr></thead>
         <tbody>${p.recent_submissions.map(s => `<tr>
           <td><a href="#/problem/${esc(s.problem_slug)}" style="color:var(--text);font-weight:650">${esc(s.problem_title)}</a></td>
           <td class="${verdictClass(s.verdict)}">${esc(s.verdict)}</td>
-          <td>${s.passed}/${s.total}</td>
           <td style="color:var(--muted)">${fmtDate(s.created_at)}</td></tr>`).join("")}
         </tbody></table>`
       : '<p class="empty-state">No submissions yet. Your first Accepted is waiting.</p>'}
@@ -1276,7 +1388,7 @@ function profileExtrasHtml(x) {
       <div class="badge-grid">
       ${x.badges.map(b => `
         <div class="badge-card ${b.earned ? "earned" : "locked"}" title="${esc(b.description)}">
-          <div class="badge-medal">${b.earned ? "★" : "☆"}</div>
+          <div class="badge-medal">${icon(b.earned ? "trophy" : "target", 30)}</div>
           <strong>${esc(b.name)}</strong>
           <div class="muted small">${esc(b.description)}</div>
         </div>`).join("")}
@@ -1985,7 +2097,7 @@ async function viewContest(id) {
       <div class="contest-submit">
         <h3>Contest submission</h3>
         <p class="muted small">Pick a problem, paste your code (language auto-detected),
-          submit. Judged on visible + hidden tests; score and penalty update live.</p>
+          submit. Score and penalty update live on the leaderboard.</p>
         <label class="field"><span>Problem</span>
           <select class="input" id="csProblem">
             ${contest.problems.map((p, i) =>
@@ -2041,7 +2153,6 @@ async function viewContest(id) {
         <div class="result-summary">
           <span class="big ${verdictClass(res.verdict)}">
             ${res.verdict === "Accepted" ? "✓" : "✗"} ${esc(res.verdict)}</span>
-          <span><strong>${res.passed}/${res.total}</strong> tests</span>
           <span class="muted">${res.runtime_ms} ms</span>
           ${res.percentile ? `<span class="badge badge-visible">beats ${res.percentile.beats_percent}%</span>` : ""}
         </div>${errorsHtml(res.errors)}`;
@@ -2423,7 +2534,8 @@ function setActiveNav() {
     : hash.startsWith("#/contest") ? "contests"
     : hash.startsWith("#/study-plans") ? "plans"
     : hash.startsWith("#/problems") || hash.startsWith("#/problem/") ? "problems"
-    : hash.startsWith("#/leaderboard") ? "leaderboard" : "home";
+    : hash.startsWith("#/leaderboard") ? "leaderboard"
+    : (hash === "#/" || hash === "#") ? "home" : "";
   $$("#mainNav a").forEach(a => a.classList.toggle("active", a.dataset.nav === key));
 }
 async function route() {
