@@ -36,6 +36,7 @@ from . import db
 from . import judge as judge_engine
 from . import detect as detect_mod
 from . import pdf_import
+from . import platform as platform_mod
 from . import streaming
 from .problems import STARTERS
 from .seed import seed
@@ -51,7 +52,8 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="CodeArena Judge API", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="CodeArena Judge API", version="4.0.0", lifespan=lifespan)
+app.include_router(platform_mod.router)
 
 
 @app.middleware("http")
@@ -238,12 +240,15 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "3.0.0",
+    return {"status": "ok", "service": "codearena-judge", "version": "4.0.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),
             "features": ["auto-language-detection", "live-terminal-sse",
-                         "structured-errors", "admin-pdf-import"],
+                         "structured-errors", "admin-pdf-import",
+                         "contests", "editorials-hints", "discussion",
+                         "runtime-percentile", "study-plans",
+                         "similarity-flags", "rating"],
             "limits": {"max_concurrent_per_user": streaming.MAX_CONCURRENT_PER_USER,
                        "rate_limit_per_minute": streaming.RATE_LIMIT_PER_MINUTE}}
 
@@ -327,7 +332,7 @@ def _user_status(conn: sqlite3.Connection, user_id: int | None,
 
 @app.get("/api/problems")
 def list_problems(request: Request, search: str = "", difficulty: str = "",
-                  tag: str = "") -> dict:
+                  tag: str = "", company_tag: str = "") -> dict:
     user = current_user(request)
     with db.connect() as conn:
         rows = conn.execute(
@@ -344,6 +349,8 @@ def list_problems(request: Request, search: str = "", difficulty: str = "",
             if difficulty and p["difficulty"] != difficulty:
                 continue
             if tag and tag not in p["tags"]:
+                continue
+            if company_tag and company_tag not in p.get("company_tags", []):
                 continue
             p.pop("statement"), p.pop("visible_tests")
             p.update(_problem_stats(conn, row["id"]))
@@ -435,12 +442,18 @@ def submit(req: CodeRequest, request: Request) -> dict:
     with db.connect() as conn:
         cur = conn.execute(
             "INSERT INTO submissions (user_id, problem_id, language, code, verdict,"
-            " passed, total, runtime_ms, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " passed, total, runtime_ms, memory_kb, source)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user["id"] if user else None, row["id"], language, req.code,
-             result.verdict, result.passed, result.total, result.runtime_ms, source))
+             result.verdict, result.passed, result.total, result.runtime_ms,
+             result.memory_kb, source))
         submission_id = cur.lastrowid
+        percentile = (platform_mod.runtime_percentile(
+            conn, row["id"], result.runtime_ms)
+            if result.verdict == "Accepted" else None)
     body = asdict(result)
     body["submission_id"] = submission_id
+    body["percentile"] = percentile
     body["detection"] = detection
     return body
 
@@ -505,7 +518,11 @@ async def create_execution(req: ExecutionRequest, request: Request) -> dict:
                          result["verdict"], result.get("passed", 0),
                          result.get("total", len(tests)),
                          result.get("runtime_ms", 0), source))
-                    return {"submission_id": cur.lastrowid}
+                    extra = {"submission_id": cur.lastrowid}
+                    if result["verdict"] == "Accepted":
+                        extra["percentile"] = platform_mod.runtime_percentile(
+                            conn, problem_id, result.get("runtime_ms", 0))
+                    return extra
     try:
         execution = streaming.manager.create(
             owner=_owner_key(user), mode=req.mode, language=language,

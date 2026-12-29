@@ -1,0 +1,45 @@
+# CodeArena v4 — judge service with resource limits.
+#
+#   docker compose up --build        # http://127.0.0.1:8000
+#
+# Sandbox modes:
+#   CODEARENA_SANDBOX=subprocess (default) — code runs as a subprocess
+#     inside this container. The container itself is the isolation
+#     boundary: non-root user, cpu/memory/pids caps below.
+#   CODEARENA_SANDBOX=docker — every run additionally spawns a throwaway
+#     container (--network none, 256m, 1 cpu, pids 128, read-only root).
+#     Requires the Docker socket mount below; only enable on a host you
+#     control, since socket access is root-equivalent on the host.
+services:
+  judge:
+    build: .
+    image: codearena-judge:latest
+    container_name: codearena-judge
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      CODEARENA_DB_PATH: /data/codearena.db
+      CODEARENA_SANDBOX: ${CODEARENA_SANDBOX:-subprocess}
+      CODEARENA_SANDBOX_IMAGE: codearena-judge:latest
+      CODEARENA_SANDBOX_MEMORY: 256m
+      CODEARENA_SANDBOX_CPUS: "1"
+      # CODEARENA_API_KEY: change-me   # enable for MyLAT server-to-server
+    volumes:
+      - codearena-data:/data
+      # Uncomment ONLY for CODEARENA_SANDBOX=docker:
+      # - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+          pids: 512
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=256m
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  codearena-data:

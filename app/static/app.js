@@ -230,8 +230,13 @@ async function viewProblems() {
       ${["All", "Easy", "Medium", "Hard"].map((d, i) =>
         `<button class="chip ${i === 0 ? "active" : ""}" data-diff="${d}">${d}</button>`).join("")}
       <select class="input" id="tagFilter">
-        <option value="">All tags</option>
+        <option value="">All topics</option>
         ${data.tags.map(t => `<option>${esc(t)}</option>`).join("")}
+      </select>
+      <select class="input" id="companyFilter">
+        <option value="">All company tags</option>
+        ${[...new Set(all.flatMap(p => p.company_tags || []))].sort()
+          .map(t => `<option>${esc(t)}</option>`).join("")}
       </select>
     </div>
     <section class="card" style="padding:6px 10px">
@@ -245,9 +250,11 @@ async function viewProblems() {
   const render = () => {
     const q = $("#probSearch").value.toLowerCase();
     const tag = $("#tagFilter").value;
+    const company = $("#companyFilter").value;
     const rows = all.filter(p =>
       (diff === "All" || p.difficulty === diff) &&
       (!tag || p.tags.includes(tag)) &&
+      (!company || (p.company_tags || []).includes(company)) &&
       (!q || (p.title + " " + p.slug + " " + p.tags.join(" ")).toLowerCase().includes(q)));
     $("#probRows").innerHTML = rows.map(p => `<tr>
       <td class="${p.user_status === "solved" ? "status-solved"
@@ -257,13 +264,15 @@ async function viewProblems() {
       <td><a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
           <div style="color:var(--faint);font-size:12.5px">${esc(p.slug)}</div></td>
       <td>${badge(p.difficulty)}</td>
-      <td>${p.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join(" ")}</td>
+      <td>${p.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join(" ")}
+          ${(p.company_tags || []).map(t => `<span class="badge badge-company">${esc(t)}</span>`).join(" ")}</td>
       <td>${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</td>
       <td>${p.submissions}</td></tr>`).join("");
     $("#probEmpty").hidden = rows.length > 0;
   };
   $("#probSearch").oninput = render;
   $("#tagFilter").onchange = render;
+  $("#companyFilter").onchange = render;
   $$("[data-diff]").forEach(btn => btn.onclick = () => {
     diff = btn.dataset.diff;
     $$("[data-diff]").forEach(b => b.classList.toggle("active", b === btn));
@@ -677,10 +686,12 @@ function renderResult(result, mode) {
       ${result.total != null
         ? `<span><strong>${result.passed}/${result.total}</strong> tests passed</span>` : ""}
       <span class="muted">${result.runtime_ms ?? 0} ms</span>
+      ${result.memory_kb ? `<span class="muted">${(result.memory_kb / 1024).toFixed(1)} MB peak</span>` : ""}
       ${mode === "submit" ? '<span class="badge badge-hidden">hidden tests enforced</span>' : ""}
       ${result.message ? `<span class="warn-text">${esc(result.message)}</span>` : ""}
     </div>
     ${errorsHtml(result.errors)}
+    ${percentileHtml(result.percentile)}
     <p class="muted small">Full output is in the Terminal tab. ` +
     `Per-test detail is in the Test Cases tab.</p>`;
   wireErrorJumps(box);
@@ -885,6 +896,9 @@ async function viewProblem(slug) {
     <section class="pane statement-pane" id="statementPane">
       <div class="pane-head">
         <button class="tab active" data-ptab="desc">Description</button>
+        <button class="tab" data-ptab="hints">Hints</button>
+        <button class="tab" data-ptab="editorial">Editorial</button>
+        <button class="tab" data-ptab="discussion">Discussion</button>
         <button class="tab" data-ptab="subs">Submissions</button>
       </div>
       <div class="pane-body" id="ptab-desc">
@@ -892,6 +906,8 @@ async function viewProblem(slug) {
         <div class="meta">
           ${badge(problem.difficulty)}
           ${problem.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join("")}
+          ${(problem.company_tags || []).map(t =>
+            `<span class="badge badge-company">${esc(t)}</span>`).join("")}
           <span class="badge badge-tag">${problem.time_limit_ms} ms limit</span>
           <span class="badge badge-tag">${problem.visible_test_count} visible +
             ${problem.hidden_test_count} hidden tests</span>
@@ -910,6 +926,12 @@ async function viewProblem(slug) {
         ${problem.constraints.length ? `<h3>Constraints</h3>
           <ul>${problem.constraints.map(c => `<li><code>${esc(c)}</code></li>`).join("")}</ul>` : ""}
       </div>
+      <div class="pane-body" id="ptab-hints" hidden>
+        <div class="empty-state">Loading hints…</div></div>
+      <div class="pane-body" id="ptab-editorial" hidden>
+        <div class="empty-state">Loading editorial…</div></div>
+      <div class="pane-body" id="ptab-discussion" hidden>
+        <div class="empty-state">Loading discussion…</div></div>
       <div class="pane-body" id="ptab-subs" hidden>
         <div class="empty-state">Loading submissions…</div></div>
     </section>
@@ -1038,9 +1060,14 @@ async function viewProblem(slug) {
   }
   $$("[data-ptab]").forEach(tab => tab.onclick = () => {
     $$("[data-ptab]").forEach(t => t.classList.toggle("active", t === tab));
-    $("#ptab-desc").hidden = tab.dataset.ptab !== "desc";
-    $("#ptab-subs").hidden = tab.dataset.ptab !== "subs";
+    ["desc", "hints", "editorial", "discussion", "subs"].forEach(name => {
+      const el = $("#ptab-" + name);
+      if (el) el.hidden = tab.dataset.ptab !== name;
+    });
     if (tab.dataset.ptab === "subs") loadSubmissions($("#ptab-subs"));
+    if (tab.dataset.ptab === "hints") loadHints(slug, $("#ptab-hints"));
+    if (tab.dataset.ptab === "editorial") loadEditorial(slug, $("#ptab-editorial"));
+    if (tab.dataset.ptab === "discussion") loadDiscussion(slug, $("#ptab-discussion"));
   });
   $$("[data-btab]").forEach(tab => tab.onclick = () => {
     switchBottomTab(tab.dataset.btab);
@@ -1158,8 +1185,9 @@ async function viewProfile() {
   appEl.className = "app";
   if (!requireLogin("#/profile")) return;
   loading("Loading profile…");
-  let p;
-  try { p = await api("/api/profile/me"); }
+  let p, extras = null;
+  try { [p, extras] = await Promise.all([
+    api("/api/profile/me"), api("/api/profile/extras").catch(() => null)]); }
   catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
   const bar = (label, solved, total, color) => `
     <div style="margin-bottom:16px">
@@ -1207,6 +1235,57 @@ async function viewProfile() {
         </tbody></table>`
       : '<p class="empty-state">No submissions yet. Your first Accepted is waiting.</p>'}
     </section>
+  </div>
+  ${extras ? profileExtrasHtml(extras) : ""}`;
+}
+
+function profileExtrasHtml(x) {
+  const today = new Date();
+  const cells = [];
+  for (let i = 364; i >= 0; i--) {
+    const d = new Date(today.getTime() - i * 86400000);
+    const key = d.toISOString().slice(0, 10);
+    const count = x.heatmap[key] || 0;
+    const level = count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 10 ? 3 : 4;
+    cells.push(`<span class="heat-cell heat-${level}" title="${key}: ${count} submissions"></span>`);
+  }
+  const maxTopic = Math.max(...x.solved_by_topic.map(t => t.solved), 1);
+  return `
+  <div class="stat-grid">
+    <div class="stat-card"><div class="num">${x.rating}</div><div class="label">Contest rating</div></div>
+    <div class="stat-card"><div class="num">${x.contests_played}</div><div class="label">Contests played</div></div>
+    <div class="stat-card"><div class="num">${x.contest_wins}</div><div class="label">Contest wins</div></div>
+    <div class="stat-card"><div class="num">${x.badges.filter(b => b.earned).length}/${x.badges.length}</div>
+      <div class="label">Badges earned</div></div>
+  </div>
+  <section class="card" style="margin-bottom:18px">
+    <h2 style="margin-bottom:6px">Activity — last 365 days</h2>
+    <p class="muted small">${x.active_days} active days · current streak ${x.streak_days} day(s)</p>
+    <div class="heatmap">${cells.join("")}</div>
+  </section>
+  <div class="grid-2">
+    <section class="card"><h2 style="margin-bottom:16px">Solved by topic</h2>
+      ${x.solved_by_topic.length ? x.solved_by_topic.map(t => `
+        <div class="topic-row"><span>${esc(t.topic)}</span>
+          <div class="progress-track" style="flex:1"><div class="progress-fill"
+            style="width:${Math.round(t.solved * 100 / maxTopic)}%;background:var(--accent)"></div></div>
+          <strong>${t.solved}</strong></div>`).join("")
+        : '<p class="empty-state">Solve a problem to start your topic chart.</p>'}
+    </section>
+    <section class="card"><h2 style="margin-bottom:16px">Badges</h2>
+      <div class="badge-grid">
+      ${x.badges.map(b => `
+        <div class="badge-card ${b.earned ? "earned" : "locked"}" title="${esc(b.description)}">
+          <div class="badge-medal">${b.earned ? "★" : "☆"}</div>
+          <strong>${esc(b.name)}</strong>
+          <div class="muted small">${esc(b.description)}</div>
+        </div>`).join("")}
+      </div>
+      ${x.rating_history.length ? `<h3 style="margin-top:18px">Rating history</h3>
+        ${x.rating_history.map(r => `<div class="muted small">
+          ${esc(r.title || "Contest")}: ${r.old_rating} → <strong>${r.new_rating}</strong>
+          · ${fmtDate(r.created_at)}</div>`).join("")}` : ""}
+    </section>
   </div>`;
 }
 
@@ -1241,6 +1320,8 @@ function adminShell(active, inner) {
                  ["problems", "#/admin/problems", "Problems"],
                  ["new", "#/admin/problems/new", "＋ New problem"],
                  ["import", "#/admin/import", "Import PDF"],
+                 ["contests", "#/admin/contests", "Contests"],
+                 ["analytics", "#/admin/analytics", "Analytics"],
                  ["users", "#/admin/users", "Users"]];
   return `
   <div class="section-head"><div><h1>Admin Studio</h1>
@@ -1761,10 +1842,586 @@ async function viewAdminImport() {
   }
 }
 
+
+/* ---------------- v4: contests, study plans, discussion, profile+ ---------------- */
+
+function fmtCountdown(ms) {
+  if (ms <= 0) return "00:00:00";
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600),
+        m = Math.floor(s % 3600 / 60), sec = s % 60;
+  const pad = n => String(n).padStart(2, "0");
+  return (d ? d + "d " : "") + pad(h) + ":" + pad(m) + ":" + pad(sec);
+}
+function utcMs(iso) { return new Date(iso.replace(" ", "T") + "Z").getTime(); }
+function contestStatusBadge(c) {
+  const map = { running: ["badge-visible", "LIVE"], upcoming: ["badge-tag", "Upcoming"],
+                ended: ["badge-hidden", "Ended"] };
+  const [cls, label] = map[c.status] || ["badge-tag", c.status];
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+async function viewContests() {
+  appEl.className = "app";
+  loading("Loading contests…");
+  let contests = [];
+  try { ({ contests } = await api("/api/contests")); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  appEl.innerHTML = `
+  <div class="section-head"><div><h1>Contests</h1>
+    <p>Timed rounds with penalty scoring, live leaderboard and rating.
+       Server clock decides — submissions after the end are rejected.</p></div>
+    ${state.user?.role === "admin"
+      ? '<a class="btn btn-primary" href="#/admin/contests">Create contest</a>' : ""}</div>
+  <div class="grid-2">
+  ${contests.map(c => `
+    <section class="card contest-card">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <h2 style="font-size:20px">${esc(c.title)}</h2>${contestStatusBadge(c)}
+        ${c.joined ? '<span class="badge badge-visible">Joined</span>' : ""}
+      </div>
+      <p class="muted">${esc(c.description)}</p>
+      <div class="contest-meta">
+        <span>${c.problems.length} problems</span>
+        <span>${c.duration_minutes} minutes</span>
+        <span>+${c.penalty_minutes} min penalty / wrong submission</span>
+        ${c.freeze_minutes ? `<span>board freezes last ${c.freeze_minutes} min</span>` : ""}
+        <span>${c.participants} participants</span>
+      </div>
+      <div class="contest-when muted small">
+        ${fmtDate(c.starts_at)} → ${fmtDate(c.ends_at)}
+        ${c.status !== "ended"
+          ? `· <span data-countdown="${c.status === "upcoming" ? c.starts_at : c.ends_at}">
+               ${c.status === "upcoming" ? "starts in" : "ends in"} …</span>` : ""}
+      </div>
+      <a class="btn btn-primary btn-sm" href="#/contest/${c.id}">
+        ${c.status === "ended" ? "View results" : c.joined ? "Enter contest" : "View contest"}</a>
+    </section>`).join("") || '<p class="empty-state">No contests yet.</p>'}
+  </div>`;
+  const tick = () => $$("[data-countdown]").forEach(el => {
+    const target = utcMs(el.dataset.countdown);
+    el.textContent = el.textContent.replace(/…|[\dd: ]+$/,
+      " " + fmtCountdown(target - Date.now()));
+  });
+  tick();
+  const timer = setInterval(() => {
+    if (!document.body.contains(appEl) || !location.hash.startsWith("#/contests")) {
+      clearInterval(timer); return;
+    }
+    tick();
+  }, 1000);
+}
+
+function contestBoardHtml(board, contest) {
+  if (!board.length) return '<p class="empty-state">No participants yet. Be the first to join.</p>';
+  const slugs = contest.problems.map(p => p.slug);
+  return `<table class="data contest-board"><thead><tr>
+    <th>Rank</th><th>Participant</th><th>Score</th><th>Penalty</th><th>Solved</th>
+    ${contest.problems.map((p, i) => `<th title="${esc(p.title)}">${String.fromCharCode(65 + i)}
+      <span class="muted small">${p.points}</span></th>`).join("")}
+    </tr></thead><tbody>
+    ${board.map(e => `<tr ${state.user && e.username === state.user.username
+        ? 'style="background:rgba(52,211,153,.07)"' : ""}>
+      <td class="rank-medal">#${e.rank}</td>
+      <td><strong>${esc(e.display_name)}</strong>
+          <span style="color:var(--faint)">@${esc(e.username)}</span>
+          <div class="muted small">rating ${e.rating}</div></td>
+      <td><strong>${e.score}</strong></td><td>${e.penalty} min</td>
+      <td>${e.solved}/${slugs.length}</td>
+      ${slugs.map(slug => {
+        const p = e.problems[slug] || {};
+        const cls = p.status === "solved" ? "cell-solved"
+          : p.status === "attempted" ? "cell-attempted" : "cell-none";
+        const label = p.status === "solved"
+          ? `+${p.points}<div class="small">${p.solve_minutes} min${p.wrong_before_solve ? ` · ${p.wrong_before_solve} wrong` : ""}</div>`
+          : p.attempts ? `${p.attempts} attempt${p.attempts > 1 ? "s" : ""}` : "—";
+        return `<td class="${cls}">${label}</td>`;
+      }).join("")}
+    </tr>`).join("")}
+  </tbody></table>`;
+}
+
+async function viewContest(id) {
+  appEl.className = "app";
+  loading("Loading contest…");
+  let contest, boardData;
+  try {
+    [{ contest }, boardData] = await Promise.all([
+      api(`/api/contests/${id}`), api(`/api/contests/${id}/leaderboard`)]);
+  } catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  const board = boardData.leaderboard;
+  appEl.innerHTML = `
+  <a href="#/contests" class="back-link">← All contests</a>
+  <div class="section-head" style="margin-top:10px"><div>
+    <h1>${esc(contest.title)} ${contestStatusBadge(contest)}</h1>
+    <p>${esc(contest.description)}</p></div>
+    <div class="contest-clock card">
+      <div class="muted small">${contest.status === "upcoming" ? "Starts in"
+        : contest.status === "running" ? "Time remaining" : "Contest ended"}</div>
+      <div class="clock-num" id="contestClock">--:--:--</div>
+      <div class="muted small">${fmtDate(contest.starts_at)} → ${fmtDate(contest.ends_at)}</div>
+    </div></div>
+  ${boardData.frozen ? '<div class="warning-box">Leaderboard is frozen for the final stretch. Final results appear when the contest ends.</div>' : ""}
+  <div class="grid-2 contest-layout">
+    <section class="card">
+      <h2 style="margin-bottom:12px">Problems</h2>
+      ${contest.problems.map((p, i) => `
+        <div class="contest-problem">
+          <span class="prob-letter">${String.fromCharCode(65 + i)}</span>
+          <div style="flex:1">
+            ${contest.status === "upcoming" && state.user?.role !== "admin"
+              ? `<strong>${esc(p.title)}</strong>`
+              : `<a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>`}
+            <div class="muted small">${p.points} points</div>
+          </div>${badge(p.difficulty)}
+        </div>`).join("")}
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+        ${!contest.joined && contest.status !== "ended"
+          ? '<button class="btn btn-primary" id="joinContestBtn">Join contest</button>' : ""}
+        ${contest.joined && contest.status === "running"
+          ? '<span class="badge badge-visible">You are in — open a problem and submit from the contest box below.</span>' : ""}
+      </div>
+      ${contest.joined && contest.status === "running" ? `
+      <div class="contest-submit">
+        <h3>Contest submission</h3>
+        <p class="muted small">Pick a problem, paste your code (language auto-detected),
+          submit. Judged on visible + hidden tests; score and penalty update live.</p>
+        <label class="field"><span>Problem</span>
+          <select class="input" id="csProblem">
+            ${contest.problems.map((p, i) =>
+              `<option value="${esc(p.slug)}">${String.fromCharCode(65 + i)} · ${esc(p.title)} (${p.points} pts)</option>`).join("")}
+          </select></label>
+        <label class="field"><span>Code</span>
+          <textarea class="input code-input" id="csCode" rows="12" spellcheck="false"
+            placeholder="Paste your solution here…"></textarea></label>
+        <button class="btn btn-submit" id="csSubmit">Submit to contest</button>
+        <div id="csResult" style="margin-top:12px"></div>
+      </div>` : ""}
+    </section>
+    <section class="card" style="padding:14px 16px">
+      <h2 style="margin-bottom:6px">${contest.status === "ended" ? "Final results" : "Live leaderboard"}</h2>
+      <p class="muted small">Score first; penalty = solve minute + ${contest.penalty_minutes} per wrong submission before the solve.</p>
+      <div id="contestBoard">${contestBoardHtml(board, contest)}</div>
+    </section>
+  </div>`;
+  const clockEl = $("#contestClock");
+  const target = contest.status === "upcoming" ? utcMs(contest.starts_at)
+    : utcMs(contest.ends_at);
+  const tickClock = () => {
+    if (!document.body.contains(clockEl)) return;
+    clockEl.textContent = contest.status === "ended" ? "00:00:00"
+      : fmtCountdown(target - Date.now());
+  };
+  tickClock();
+  const timer = setInterval(() => {
+    if (!location.hash.startsWith("#/contest/")) { clearInterval(timer); return; }
+    tickClock();
+  }, 1000);
+  const joinBtn = $("#joinContestBtn");
+  if (joinBtn) joinBtn.onclick = async () => {
+    if (!requireLogin(location.hash)) return;
+    try {
+      await api(`/api/contests/${id}/join`, { method: "POST" });
+      toast("Joined. Good luck in the arena.");
+      route();
+    } catch (e) { toast(e.message, true); }
+  };
+  const submitBtn = $("#csSubmit");
+  if (submitBtn) submitBtn.onclick = async () => {
+    const code = $("#csCode").value;
+    if (!code.trim()) { toast("Paste your code first.", true); return; }
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<span class="spinner"></span> Judging…';
+    try {
+      const res = await api(`/api/contests/${id}/submit`, {
+        method: "POST",
+        body: JSON.stringify({ problem_slug: $("#csProblem").value,
+                               language: "auto", code }) });
+      $("#csResult").innerHTML = `
+        <div class="result-summary">
+          <span class="big ${verdictClass(res.verdict)}">
+            ${res.verdict === "Accepted" ? "✓" : "✗"} ${esc(res.verdict)}</span>
+          <span><strong>${res.passed}/${res.total}</strong> tests</span>
+          <span class="muted">${res.runtime_ms} ms</span>
+          ${res.percentile ? `<span class="badge badge-visible">beats ${res.percentile.beats_percent}%</span>` : ""}
+        </div>${errorsHtml(res.errors)}`;
+      wireErrorJumps($("#csResult"));
+      $("#contestBoard").innerHTML = contestBoardHtml(res.leaderboard, contest);
+      toast(res.verdict === "Accepted" ? "Accepted — score updated." : res.verdict,
+            res.verdict !== "Accepted");
+    } catch (e) {
+      $("#csResult").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Submit to contest";
+    }
+  };
+}
+
+async function viewStudyPlans() {
+  appEl.className = "app";
+  loading("Loading study plans…");
+  let plans = [];
+  try { ({ study_plans: plans } = await api("/api/study-plans")); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  appEl.innerHTML = `
+  <div class="section-head"><div><h1>Study Plans</h1>
+    <p>Curated tracks with progress tracked from your Accepted submissions.</p></div></div>
+  ${plans.map(plan => `
+  <section class="card" style="margin-bottom:18px">
+    <div style="display:flex;gap:14px;align-items:baseline;flex-wrap:wrap">
+      <h2>${esc(plan.title)}</h2>
+      <span class="badge badge-tag">${plan.days} days</span>
+      <span class="muted">${plan.solved}/${plan.total} solved</span>
+    </div>
+    <p class="muted">${esc(plan.description)}</p>
+    <div class="progress-track"><div class="progress-fill"
+      style="width:${plan.total ? Math.round(plan.solved * 100 / plan.total) : 0}%;background:var(--accent)"></div></div>
+    <div class="plan-items">
+      ${plan.items.map(item => `
+        <a class="plan-item ${item.solved ? "done" : ""}" href="#/problem/${esc(item.slug)}">
+          <span class="plan-day">Day ${item.day}</span>
+          <span class="plan-title">${item.solved ? "✓ " : ""}${esc(item.title)}</span>
+          ${badge(item.difficulty)}
+        </a>`).join("")}
+    </div>
+  </section>`).join("") || '<p class="empty-state">No study plans yet.</p>'}`;
+}
+
+/* ---- problem pane tabs: hints / editorial / discussion ---- */
+
+async function loadHints(slug, box) {
+  if (!state.user) {
+    box.innerHTML = `<p class="empty-state">Log in to unlock hints.<br><br>
+      <a class="btn btn-primary btn-sm" href="#/login">Log in</a></p>`;
+    return;
+  }
+  try {
+    const { hints } = await api(`/api/problems/${encodeURIComponent(slug)}/hints`);
+    if (!hints.length) {
+      box.innerHTML = '<p class="empty-state">No hints for this problem yet.</p>';
+      return;
+    }
+    box.innerHTML = `<h3>Hints</h3><p class="muted small">Unlock one at a time.
+      Trying first is where the learning is.</p>` + hints.map((h, i) => `
+      <div class="hint-card">
+        <strong>Hint ${i + 1}</strong>
+        ${h.unlocked ? `<p>${esc(h.text)}</p>`
+          : `<button class="btn btn-ghost btn-sm" data-unlock-hint="${h.id}">Unlock hint ${i + 1}</button>`}
+      </div>`).join("");
+    $$("[data-unlock-hint]", box).forEach(btn => btn.onclick = async () => {
+      try {
+        await api(`/api/problems/${encodeURIComponent(slug)}/hints/${btn.dataset.unlockHint}/unlock`,
+                  { method: "POST" });
+        loadHints(slug, box);
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { box.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; }
+}
+
+async function loadEditorial(slug, box, reveal = false) {
+  if (!state.user) {
+    box.innerHTML = `<p class="empty-state">Log in to read the editorial.<br><br>
+      <a class="btn btn-primary btn-sm" href="#/login">Log in</a></p>`;
+    return;
+  }
+  try {
+    const data = await api(
+      `/api/problems/${encodeURIComponent(slug)}/editorial${reveal ? "?reveal=true" : ""}`);
+    if (!data.editorial && data.locked) {
+      box.innerHTML = `<h3>Editorial</h3>
+        <p class="muted">${esc(data.message)}</p>
+        <button class="btn btn-ghost" id="revealEditorial">Reveal editorial anyway</button>`;
+      $("#revealEditorial", box).onclick = () => loadEditorial(slug, box, true);
+      return;
+    }
+    if (!data.editorial) {
+      box.innerHTML = '<p class="empty-state">No editorial for this problem yet.</p>';
+      return;
+    }
+    const ed = data.editorial;
+    const refs = Object.entries(ed.reference || {});
+    box.innerHTML = `<h3>Editorial</h3>
+      ${data.solved ? '<span class="badge badge-visible">Unlocked by your Accepted submission</span>' : ""}
+      <div class="editorial-body">${renderMarkdown(ed.approach)}</div>
+      ${ed.complexity ? `<p><strong>Complexity:</strong> <code>${esc(ed.complexity)}</code></p>` : ""}
+      ${refs.map(([lang, code]) => `
+        <h4>Reference solution · ${esc(LANG_LABELS[lang] || lang)}</h4>
+        <pre class="code-block">${esc(code)}</pre>`).join("")}`;
+  } catch (e) { box.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; }
+}
+
+function discussionPostHtml(post, slug) {
+  const mine = state.user && post.user_id === state.user.id;
+  const canDelete = mine || state.user?.role === "admin";
+  return `<div class="disc-post" data-post="${post.id}">
+    <div class="disc-head">
+      <span class="avatar">${esc((post.display_name || post.username || "?")[0].toUpperCase())}</span>
+      <strong>${esc(post.display_name || post.username)}</strong>
+      <span class="muted small">@${esc(post.username)} · ${fmtDate(post.created_at)}</span>
+      <span style="margin-left:auto;display:flex;gap:6px;align-items:center">
+        <button class="btn btn-ghost btn-sm vote-btn ${post.voted ? "voted" : ""}"
+          data-vote="${post.id}" title="Upvote">▲ ${post.votes}</button>
+        ${!post.parent_id ? `<button class="btn btn-ghost btn-sm" data-reply="${post.id}">Reply</button>` : ""}
+        ${canDelete ? `<button class="btn btn-ghost btn-sm" data-delete-post="${post.id}">Delete</button>` : ""}
+      </span>
+    </div>
+    ${post.title ? `<div class="disc-title">${esc(post.title)}</div>` : ""}
+    <div class="disc-body">${renderMarkdown(post.body)}</div>
+    <div class="disc-replies">
+      ${(post.replies || []).map(r => discussionPostHtml(r, slug)).join("")}
+    </div>
+    <div class="reply-box" id="reply-${post.id}" hidden>
+      <textarea class="input" rows="3" placeholder="Write a reply… markdown-lite supported"></textarea>
+      <button class="btn btn-primary btn-sm" data-send-reply="${post.id}">Post reply</button>
+    </div>
+  </div>`;
+}
+
+async function loadDiscussion(slug, box) {
+  try {
+    const { threads } = await api(
+      `/api/problems/${encodeURIComponent(slug)}/discussion`);
+    box.innerHTML = `<h3>Discussion</h3>
+      ${state.user ? `
+      <div class="disc-new">
+        <input class="input" id="discTitle" placeholder="Thread title (optional)">
+        <textarea class="input" id="discBody" rows="3"
+          placeholder="Share an approach, ask a doubt… **bold**, \`code\` and lists work."></textarea>
+        <button class="btn btn-primary btn-sm" id="discPost">Post thread</button>
+      </div>` : `<p class="muted">Log in to join the discussion.
+        <a href="#/login">Log in</a></p>`}
+      <div id="discThreads">
+        ${threads.length ? threads.map(t => discussionPostHtml(t, slug)).join("")
+          : '<p class="empty-state">No threads yet. Start the first one.</p>'}
+      </div>`;
+    const postBtn = $("#discPost", box);
+    if (postBtn) postBtn.onclick = async () => {
+      const body = $("#discBody", box).value.trim();
+      if (!body) { toast("Write something first.", true); return; }
+      try {
+        await api(`/api/problems/${encodeURIComponent(slug)}/discussion`, {
+          method: "POST",
+          body: JSON.stringify({ title: $("#discTitle", box).value, body }) });
+        loadDiscussion(slug, box);
+      } catch (e) { toast(e.message, true); }
+    };
+    $$("[data-vote]", box).forEach(btn => btn.onclick = async () => {
+      if (!requireLogin(location.hash)) return;
+      try {
+        const res = await api(`/api/discussion/${btn.dataset.vote}/vote`,
+                              { method: "POST" });
+        btn.textContent = "▲ " + res.votes;
+        btn.classList.toggle("voted", res.voted);
+      } catch (e) { toast(e.message, true); }
+    });
+    $$("[data-reply]", box).forEach(btn => btn.onclick = () => {
+      const rb = $(`#reply-${btn.dataset.reply}`, box);
+      if (rb) rb.hidden = !rb.hidden;
+    });
+    $$("[data-send-reply]", box).forEach(btn => btn.onclick = async () => {
+      const rb = $(`#reply-${btn.dataset.sendReply}`, box);
+      const body = rb.querySelector("textarea").value.trim();
+      if (!body) { toast("Write a reply first.", true); return; }
+      try {
+        await api(`/api/problems/${encodeURIComponent(slug)}/discussion`, {
+          method: "POST",
+          body: JSON.stringify({ body, parent_id: Number(btn.dataset.sendReply) }) });
+        loadDiscussion(slug, box);
+      } catch (e) { toast(e.message, true); }
+    });
+    $$("[data-delete-post]", box).forEach(btn => btn.onclick = async () => {
+      if (!confirm("Delete this post?")) return;
+      try {
+        await api(`/api/discussion/${btn.dataset.deletePost}`, { method: "DELETE" });
+        loadDiscussion(slug, box);
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { box.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; }
+}
+
+/* ---- percentile chart in result panel ---- */
+function percentileHtml(p) {
+  if (!p) return "";
+  const max = Math.max(...p.distribution, 1);
+  return `<div class="percentile-box">
+    <div><strong>Beats ${p.beats_percent}%</strong> of ${p.sample_size}
+      Accepted submission${p.sample_size > 1 ? "s" : ""}
+      <span class="muted small">(fastest ${p.fastest_ms} ms · slowest ${p.slowest_ms} ms)</span></div>
+    <div class="dist-chart" title="Runtime distribution of Accepted submissions">
+      ${p.distribution.map((count, i) => `
+        <div class="dist-bar ${i === p.your_bucket ? "you" : ""}"
+             style="height:${Math.max(8, Math.round(count * 100 / max))}%"
+             title="${count} submissions"></div>`).join("")}
+    </div>
+    <div class="muted small">Highlighted bar = your runtime bucket.</div>
+  </div>`;
+}
+
+/* ---- admin v4: contests, analytics, similarity ---- */
+
+async function viewAdminContests() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading contests…");
+  let contests = [], problems = [];
+  try {
+    [{ contests }, { problems }] = await Promise.all([
+      api("/api/contests"), api("/api/admin/problems")]);
+  } catch (e) { toast(e.message, true); }
+  const toLocalInput = d => {
+    const pad = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const now = new Date();
+  appEl.innerHTML = adminShell("contests", `
+  <div class="grid-2">
+    <section class="card">
+      <h2 style="margin-bottom:14px">Create contest</h2>
+      <form id="contestForm">
+        <label class="field"><span>Title</span>
+          <input class="input" name="title" required placeholder="Weekly Arena #2"></label>
+        <label class="field"><span>Slug</span>
+          <input class="input" name="slug" required placeholder="weekly-arena-2"></label>
+        <label class="field"><span>Description</span>
+          <textarea class="input" name="description" rows="2"></textarea></label>
+        <div class="grid-2">
+          <label class="field"><span>Starts (your time)</span>
+            <input class="input" type="datetime-local" name="starts_at"
+              value="${toLocalInput(now)}" required></label>
+          <label class="field"><span>Ends (your time)</span>
+            <input class="input" type="datetime-local" name="ends_at"
+              value="${toLocalInput(new Date(now.getTime() + 2 * 3600 * 1000))}" required></label>
+        </div>
+        <div class="grid-2">
+          <label class="field"><span>Penalty minutes / wrong submission</span>
+            <input class="input" type="number" name="penalty_minutes" value="10" min="0" max="120"></label>
+          <label class="field"><span>Leaderboard freeze (last N minutes)</span>
+            <input class="input" type="number" name="freeze_minutes" value="0" min="0" max="1440"></label>
+        </div>
+        <label class="field"><span>Problems (Ctrl/Cmd-click for several)</span>
+          <select class="input" name="problems" multiple size="8" required>
+            ${problems.filter(p => p.is_published).map(p =>
+              `<option value="${esc(p.slug)}">${esc(p.title)} · ${esc(p.difficulty)}</option>`).join("")}
+          </select>
+          <span class="hint">Points are set by difficulty: Easy 100, Medium 200, Hard 300.</span></label>
+        <button class="btn btn-primary" type="submit">Create contest</button>
+        <div id="contestFormError" style="margin-top:10px"></div>
+      </form>
+    </section>
+    <section class="card">
+      <h2 style="margin-bottom:14px">All contests</h2>
+      ${contests.length ? contests.map(c => `
+        <div class="contest-problem">
+          <div style="flex:1">
+            <a href="#/contest/${c.id}" style="color:var(--text);font-weight:650">${esc(c.title)}</a>
+            <div class="muted small">${fmtDate(c.starts_at)} → ${fmtDate(c.ends_at)}
+              · ${c.participants} participants · ${c.problems.length} problems</div>
+          </div>${contestStatusBadge(c)}
+          <button class="btn btn-danger btn-sm" data-delete-contest="${c.id}">Delete</button>
+        </div>`).join("") : '<p class="empty-state">No contests yet.</p>'}
+    </section>
+  </div>`);
+  $("#contestForm").onsubmit = async ev => {
+    ev.preventDefault();
+    const form = new FormData(ev.target);
+    const selected = [...ev.target.querySelector("[name=problems]").selectedOptions]
+      .map(o => o.value);
+    if (!selected.length) { toast("Pick at least one problem.", true); return; }
+    const pointsFor = slug => {
+      const p = problems.find(x => x.slug === slug);
+      return { Easy: 100, Medium: 200, Hard: 300 }[p?.difficulty] || 100;
+    };
+    const toUtc = v => new Date(v).toISOString().slice(0, 19).replace("T", " ");
+    try {
+      await api("/api/admin/contests", { method: "POST", body: JSON.stringify({
+        title: form.get("title"), slug: form.get("slug"),
+        description: form.get("description"),
+        starts_at: toUtc(form.get("starts_at")), ends_at: toUtc(form.get("ends_at")),
+        penalty_minutes: Number(form.get("penalty_minutes")),
+        freeze_minutes: Number(form.get("freeze_minutes")),
+        problems: selected.map(slug => ({ slug, points: pointsFor(slug) })),
+      }) });
+      toast("Contest created.");
+      route();
+    } catch (e) {
+      $("#contestFormError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+    }
+  };
+  $$("[data-delete-contest]").forEach(btn => btn.onclick = async () => {
+    if (!confirm("Delete this contest?")) return;
+    try {
+      await api(`/api/admin/contests/${btn.dataset.deleteContest}`, { method: "DELETE" });
+      route();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function viewAdminAnalytics() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading analytics…");
+  let data, flags;
+  try {
+    [data, flags] = await Promise.all([
+      api("/api/admin/analytics"), api("/api/admin/similarity-flags")]);
+  } catch (e) { appEl.innerHTML = adminShell("analytics",
+    `<div class="form-error">${esc(e.message)}</div>`); return; }
+  appEl.innerHTML = adminShell("analytics", `
+  <div class="stat-grid">
+    <div class="stat-card"><div class="num">${data.per_problem.length}</div>
+      <div class="label">Problems tracked</div></div>
+    <div class="stat-card"><div class="num">${data.contests.length}</div>
+      <div class="label">Contests</div></div>
+    <div class="stat-card"><div class="num">${data.similarity_flags}</div>
+      <div class="label">Similarity flags</div></div>
+    <div class="stat-card"><div class="num">${data.by_language[0]?.language || "—"}</div>
+      <div class="label">Most used language</div></div>
+  </div>
+  <p><a class="btn btn-primary btn-sm" href="/api/admin/submissions.csv">
+    Download submissions CSV</a></p>
+  <section class="card" style="margin-bottom:18px">
+    <h2 style="margin-bottom:12px">Contest participation</h2>
+    ${data.contests.length ? `<table class="data"><thead><tr><th>Contest</th>
+      <th>Status</th><th>Participants</th><th>Submissions</th><th>Window</th></tr></thead>
+      <tbody>${data.contests.map(c => `<tr>
+        <td><a href="#/contest/${c.id}" style="color:var(--text);font-weight:650">${esc(c.title)}</a></td>
+        <td>${esc(c.status)}</td><td>${c.participants}</td>
+        <td>${c.contest_submissions}</td>
+        <td class="muted">${fmtDate(c.starts_at)} → ${fmtDate(c.ends_at)}</td></tr>`).join("")}
+      </tbody></table>` : '<p class="empty-state">No contests yet.</p>'}
+  </section>
+  <section class="card" style="margin-bottom:18px">
+    <h2 style="margin-bottom:12px">Similarity flags
+      <span class="muted small">(token similarity ≥ ${flags.threshold} between different users in a contest)</span></h2>
+    ${flags.flags.length ? `<table class="data"><thead><tr><th>Similarity</th>
+      <th>Users</th><th>Problem</th><th>Contest</th><th>Submissions</th></tr></thead>
+      <tbody>${flags.flags.map(f => `<tr>
+        <td><strong>${Math.round(f.similarity * 100)}%</strong></td>
+        <td>${esc(f.user_a || "?")} ↔ ${esc(f.user_b || "?")}</td>
+        <td>${esc(f.title)}</td><td>${esc(f.contest_title || "—")}</td>
+        <td class="muted">#${f.submission_a} / #${f.submission_b}</td></tr>`).join("")}
+      </tbody></table>`
+      : '<p class="empty-state">No near-identical contest solutions flagged.</p>'}
+  </section>
+  <section class="card">
+    <h2 style="margin-bottom:12px">Per-problem acceptance</h2>
+    <table class="data"><thead><tr><th>Problem</th><th>Difficulty</th>
+      <th>Submissions</th><th>Accepted</th><th>Acceptance</th><th>Solvers</th></tr></thead>
+    <tbody>${data.per_problem.map(p => `<tr>
+      <td><a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a></td>
+      <td>${badge(p.difficulty)}</td><td>${p.submissions}</td><td>${p.accepted}</td>
+      <td>${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</td>
+      <td>${p.solvers}</td></tr>`).join("")}</tbody></table>
+  </section>`);
+}
+
 /* ---------------- router ---------------- */
 function setActiveNav() {
   const hash = location.hash || "#/";
   const key = hash.startsWith("#/admin") ? "admin"
+    : hash.startsWith("#/contest") ? "contests"
+    : hash.startsWith("#/study-plans") ? "plans"
     : hash.startsWith("#/problems") || hash.startsWith("#/problem/") ? "problems"
     : hash.startsWith("#/leaderboard") ? "leaderboard" : "home";
   $$("#mainNav a").forEach(a => a.classList.toggle("active", a.dataset.nav === key));
@@ -1782,6 +2439,12 @@ async function route() {
     else if (hash === "#/register") viewAuth("register");
     else if (hash === "#/profile") await viewProfile();
     else if (hash === "#/leaderboard") await viewLeaderboard();
+    else if (hash === "#/contests") await viewContests();
+    else if (hash.match(/^#\/contest\/(\d+)$/))
+      await viewContest(hash.match(/^#\/contest\/(\d+)$/)[1]);
+    else if (hash === "#/study-plans") await viewStudyPlans();
+    else if (hash === "#/admin/contests") await viewAdminContests();
+    else if (hash === "#/admin/analytics") await viewAdminAnalytics();
     else if (hash === "#/admin") await viewAdminDashboard();
     else if (hash === "#/admin/problems") await viewAdminProblems();
     else if (hash === "#/admin/problems/new") await viewAdminProblemForm(null);

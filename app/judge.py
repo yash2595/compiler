@@ -11,6 +11,7 @@ See README.md, "Security model".
 from __future__ import annotations
 
 import os
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +24,28 @@ TIME_LIMIT_SECONDS = float(os.environ.get("CODEARENA_TIME_LIMIT", "2"))
 COMPILE_TIMEOUT_SECONDS = 15.0
 OUTPUT_CAP_BYTES = 64 * 1024
 CODE_CAP_BYTES = 100 * 1024
+
+# Sandbox mode: "subprocess" (default, local/personal) or "docker"
+# (each run executes inside a throwaway container with no network and
+# CPU/memory/pids limits — see docker-compose.yml and README).
+SANDBOX_MODE = os.environ.get("CODEARENA_SANDBOX", "subprocess").lower()
+SANDBOX_IMAGE = os.environ.get("CODEARENA_SANDBOX_IMAGE", "codearena-judge:latest")
+SANDBOX_MEMORY = os.environ.get("CODEARENA_SANDBOX_MEMORY", "256m")
+SANDBOX_CPUS = os.environ.get("CODEARENA_SANDBOX_CPUS", "1")
+
+
+def sandbox_wrap(cmd: list[str], workdir: str) -> list[str]:
+    """Wrap a run command for the configured sandbox. Subprocess mode is
+    the identity; docker mode runs it in an isolated container with the
+    workdir mounted read-write (the compiled binary lives there)."""
+    if SANDBOX_MODE != "docker":
+        return cmd
+    return ["docker", "run", "--rm", "--network", "none",
+            "--memory", SANDBOX_MEMORY, "--cpus", SANDBOX_CPUS,
+            "--pids-limit", "128", "--read-only",
+            "--tmpfs", "/tmp:rw,size=64m",
+            "-v", f"{workdir}:/work:rw", "-w", "/work",
+            SANDBOX_IMAGE, *cmd]
 
 
 @dataclass(frozen=True)
@@ -90,6 +113,7 @@ class RunResult:
     stdout: str = ""
     stderr: str = ""
     runtime_ms: int = 0
+    memory_kb: int | None = None  # peak child RSS (ru_maxrss, KB on Linux)
     message: str = ""
     errors: list = field(default_factory=list)  # structured, see errors.py
 
@@ -112,6 +136,7 @@ class JudgeResult:
     passed: int
     total: int
     runtime_ms: int
+    memory_kb: int | None = None
     tests: list[TestResult] = field(default_factory=list)
     message: str = ""
     errors: list = field(default_factory=list)
@@ -162,7 +187,8 @@ class _Prepared:
         start = time.perf_counter()
         try:
             proc = subprocess.run(
-                list(self.language.run_cmd), cwd=self.workdir,
+                sandbox_wrap(list(self.language.run_cmd), self.workdir),
+                cwd=self.workdir,
                 input=stdin.encode("utf-8"), capture_output=True,
                 timeout=limit,
             )
@@ -174,14 +200,16 @@ class _Prepared:
                 message=f"Exceeded {limit:g}s time limit.",
             )
         runtime_ms = int((time.perf_counter() - start) * 1000)
+        peak_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         if proc.returncode != 0:
             stderr_text = _truncate(proc.stderr)
             return RunResult(status="runtime_error", stdout=_truncate(proc.stdout),
-                             stderr=stderr_text, runtime_ms=runtime_ms,
+                             stderr=stderr_text, runtime_ms=runtime_ms, memory_kb=int(peak_kb),
                              errors=error_parser.parse_errors(
                                  self.language.key, stderr_text))
         return RunResult(status="ok", stdout=_truncate(proc.stdout),
-                         stderr=_truncate(proc.stderr), runtime_ms=runtime_ms)
+                         stderr=_truncate(proc.stderr), runtime_ms=runtime_ms,
+                         memory_kb=int(peak_kb))
 
     def close(self) -> None:
         self._tmp.cleanup()
@@ -244,11 +272,14 @@ def judge(language_key: str, code: str, tests: list[dict],
     results: list[TestResult] = []
     passed = 0
     total_runtime = 0
+    peak_memory_kb = None
     verdict = "Accepted"
     try:
         for i, test in enumerate(tests):
             run = prepared.run(test["input"], time_limit=time_limit)
             total_runtime += run.runtime_ms
+            if run.memory_kb:
+                peak_memory_kb = max(peak_memory_kb or 0, run.memory_kb)
             reveal = i < reveal_count
             if run.status == "tle":
                 status = "tle"
@@ -280,5 +311,6 @@ def judge(language_key: str, code: str, tests: list[dict],
         verdict = "Accepted"
     first_errors = next((t.errors for t in results if t.errors), [])
     return JudgeResult(verdict=verdict, passed=passed, total=len(tests),
-                       runtime_ms=total_runtime, tests=results,
+                       runtime_ms=total_runtime, memory_kb=peak_memory_kb,
+                       tests=results,
                        errors=first_errors, language=language_key)

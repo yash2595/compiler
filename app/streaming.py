@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import errors as error_parser
-from .judge import CODE_CAP_BYTES, LANGUAGES, normalize
+from .judge import CODE_CAP_BYTES, LANGUAGES, normalize, sandbox_wrap
 
 MAX_CONCURRENT_PER_USER = int(os.environ.get("CODEARENA_MAX_CONCURRENT", "2"))
 RATE_LIMIT_PER_MINUTE = int(os.environ.get("CODEARENA_RATE_LIMIT", "30"))
@@ -184,7 +184,7 @@ async def _run_one(execution: Execution, cmd: list[str], workdir: str,
                    stream_output: bool = True) -> dict:
     """Run one process, streaming output; stdin_data=None means interactive
     (stdin stays open for terminal typing until EOF/stop/timeout)."""
-    proc = await _spawn(execution, cmd, workdir)
+    proc = await _spawn(execution, sandbox_wrap(cmd, workdir), workdir)
     stdout_parts: list[str] = []
     stderr_parts: list[str] = []
     budget = [STREAM_OUTPUT_CAP]

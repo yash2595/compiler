@@ -6,8 +6,19 @@ of five languages and CodeArena **auto-detects the language**, runs it
 **proper errors with the exact line highlighted**, and judges it on visible
 + hidden tests. Plus an **Admin Studio** for problems/test cases, **PDF
 bulk import** with review-before-publish, profiles, streaks, a leaderboard,
+**timed contests** with penalty scoring, frozen leaderboard and Elo-style
+rating, **editorials + progressive hints**, per-problem **discussion**,
+**runtime percentile** ("beats X%") with a distribution chart, study plans,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
+
+**v4 platform layer:** 60-problem bank (50 new original problems, every
+expected output verified by running reference solutions), contest mode with
+server-side time enforcement, editorial/hints, discussion with upvotes and
+moderation, runtime percentile + peak-memory reporting, topic/company tags,
+curated study plans, token-similarity plagiarism flags, profile heatmap /
+badges / topic chart / rating, admin analytics + CSV export, and a Docker
+sandbox deployment path.
 
 **Stack:** Python 3.12 · FastAPI · SQLite · vanilla JS SPA · Monaco editor +
 xterm.js (both vendored locally — the workspace works fully offline, no CDN
@@ -24,7 +35,7 @@ cd personal-compiler
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-python -m app.seed            # creates codearena.db + demo accounts + 10 problems
+python -m app.seed            # demo accounts + 60 problems + study plans + demo contests
 uvicorn app.main:app --reload --port 8000
 # open http://127.0.0.1:8000
 ```
@@ -39,11 +50,11 @@ first run. `python -m app.seed --reset` wipes and reseeds the database.
 | Admin   | `admin@codearena.local`  | `Admin@123`  |
 | Student | `student@codearena.local`| `Student@123`|
 
-> ⚠️ **Public deployment:** never keep the demo passwords above. Set
+> **Public deployment:** never keep the demo passwords. Set
 > `CODEARENA_ADMIN_PASSWORD` and `CODEARENA_STUDENT_PASSWORD` in the
-> environment (seeding rotates the stored hashes to match), and set a
-> private `CODEARENA_API_KEY`. The included `render.yaml` generates all
-> three automatically — read the generated values in the Render dashboard.
+> environment (seeding rotates the stored hashes to match) and a private
+> `CODEARENA_API_KEY`. The included `render.yaml` generates all three
+> automatically — read the generated values in the Render dashboard.
 
 ## What students get
 
@@ -75,6 +86,25 @@ first run. `python -m app.seed --reset` wipes and reseeds the database.
   hidden; hidden inputs/outputs are redacted in every response and stream.
 - **Profile**: solved by difficulty, acceptance rate, day streak, recent
   submissions. **Leaderboard** ranked by distinct problems solved.
+- **Contests**: join timed rounds, live countdown, per-problem points,
+  penalty = solve minute + N per wrong submission, live leaderboard with
+  per-problem cells, optional leaderboard freeze, final results and
+  Elo-style rating updates. The **server clock** enforces start/end —
+  late submissions are rejected with 409.
+- **Hints + Editorial** tabs in the workspace: hints unlock one by one
+  (tracked per user); the editorial (approach, complexity, reference
+  solution) unlocks after an Accepted submission, or on demand with a
+  warning.
+- **Discussion** tab per problem: threads, replies, upvotes,
+  markdown-lite, author/admin moderation.
+- **Runtime percentile**: on Accepted, "beats X% of N Accepted
+  submissions" computed from real submission data, with a 10-bucket
+  distribution chart and peak memory (child RSS) where measurable.
+- **Study plans** (30-Day Arena, Interview Core Patterns, DP Bootcamp)
+  with progress from your Accepted submissions; problem list filters by
+  topic **and** company-style tag.
+- **Profile extras**: 365-day activity heatmap, 9 badges, solved-by-topic
+  chart, contest rating + history.
 - Languages: **Python 3, JavaScript (Node), C++17, C11, Java** — toolchain
   auto-detection disables any language whose compiler is missing, with a
   clear "Language Unavailable" verdict instead of a crash.
@@ -98,6 +128,14 @@ first run. `python -m app.seed --reset` wipes and reseeds the database.
   [`docs/codearena-import-template.pdf`](docs/codearena-import-template.pdf)
   and downloadable from the Import page.
 - **Users** list with solved/submission counts.
+- **Contests**: create timed contests (window, penalty, freeze, problem
+  set with points), delete, watch participation.
+- **Analytics**: per-problem acceptance, contest participation,
+  submissions by language, **similarity flags** (token n-gram Jaccard
+  ≥ 0.85 between different users' Accepted contest solutions — renaming
+  variables does not defeat it), and **submissions CSV export**.
+- **Editorial editor API**: `PUT /api/admin/problems/{id}/editorial`
+  sets approach, complexity, reference solutions, hints, company tags.
 
 ### PDF template format
 
@@ -173,7 +211,10 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
 | `app/db.py` | SQLite schema + serialization (hidden tests only serialized for admins/judge) |
 | `app/auth.py` | PBKDF2-HMAC-SHA256 password hashing, hashed opaque session tokens |
 | `app/pdf_import.py` | Template parser, error reporting, sample PDF generation |
-| `app/seed.py` | Idempotent seeding: demo accounts + 10 original problems |
+| `app/seed.py` | Idempotent seeding: demo accounts + 60 problems + plans + demo contests |
+| `app/platform.py` | v4 platform: contests/rating, editorial/hints, discussion, percentile, study plans, similarity, analytics |
+| `app/bank.py` | 50 original bank problems with verified tests, editorials, hints |
+| `app/editorials.py` | Editorials/hints for the original 10 problems |
 | `app/problems.py` | Seed problem bank (original statements, stdin→stdout contract) |
 | `app/static/` | SPA frontend (no build step) |
 | `mylat-integration/` | PHP 8.2 client, MySQL schema, integration guide |
@@ -187,8 +228,14 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
   time_limit_ms, is_published, created_by, created_at, updated_at)`
 - `test_cases(id, problem_id, input, expected_output, is_visible, sort_order)`
 - `submissions(id, user_id, problem_id, language, code, verdict, passed,
-  total, runtime_ms, source, created_at)` — `source` is `web` or `api`
-  (MyLAT), so exam submissions are distinguishable from practice.
+  total, runtime_ms, memory_kb, source, contest_id, created_at)` — `source`
+  is `web`, `api` (MyLAT) or `contest`.
+- v4 tables: `editorials`, `hints`, `hint_unlocks`, `discussion_posts`,
+  `discussion_votes`, `contests`, `contest_problems`,
+  `contest_participants`, `study_plans`, `study_plan_items`,
+  `similarity_flags`, `rating_history`; `users.rating` (default 1500),
+  `problems.company_tags_json`. Migrations apply automatically to
+  pre-v4 databases.
 
 ### Auth and roles
 
@@ -215,6 +262,30 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
   same. The judge must always run as a separate service from any app that
   holds user data (that is exactly why MyLAT calls it over HTTP).
 
+### Docker sandbox deployment
+
+```bash
+docker compose up --build     # http://127.0.0.1:8000
+```
+
+`Dockerfile` builds one image with FastAPI + all five toolchains
+(Python, Node, gcc/g++, JDK), running as a non-root user.
+`docker-compose.yml` caps the judge container (2 CPU, 1 GB, pids 512,
+read-only root, tmpfs /tmp, `no-new-privileges`, DB on a volume).
+Two sandbox modes via `CODEARENA_SANDBOX`:
+
+- `subprocess` (default): code runs as a subprocess inside the capped
+  container — the container is the isolation boundary.
+- `docker`: every run additionally spawns a throwaway container
+  (`--network none`, 256 MB, 1 CPU, pids 128, read-only root). Needs the
+  Docker socket mount (commented in compose; socket access is
+  root-equivalent on the host — only on hosts you control).
+
+Honest status: Docker was not available on the build machine, so the
+image/compose are config-validated (YAML parses, limits reviewed) but
+**not live-verified**. Verify with `docker compose up --build` and
+`/api/health` on your machine.
+
 ## MyLAT integration
 
 See [`mylat-integration/INTEGRATION.md`](mylat-integration/INTEGRATION.md):
@@ -234,6 +305,8 @@ Copy `.env.example` and export what you need:
 | `CODEARENA_TIME_LIMIT` | Default per-test limit in seconds (default 2) |
 | `CODEARENA_MAX_CONCURRENT` | Max simultaneous executions per user (default 2) |
 | `CODEARENA_RATE_LIMIT` | Max execution starts per user per minute (default 30) |
+| `CODEARENA_SANDBOX` | `subprocess` (default) or `docker` per-run containers |
+| `CODEARENA_SANDBOX_IMAGE` / `_MEMORY` / `_CPUS` | Sandbox image and limits |
 
 ## Tests
 
@@ -242,14 +315,20 @@ pip install -r requirements-dev.txt
 python -m pytest tests/ -q
 ```
 
-**58 tests** cover judge verdicts in Python/JavaScript/C++/C, hidden-test
+**75 tests** cover judge verdicts in Python/JavaScript/C++/C, hidden-test
 redaction, auth flows, role enforcement, admin problem CRUD with
 publish/unpublish, submission persistence, profile/leaderboard stats, the
 full PDF import path (template generation → parse → preview → confirm →
 student solves with hidden tests enforced), **language detection for all
 5 languages + ambiguous snippets, structured error parsing per language,
 and the streaming execution API** (chunked output events, compile steps,
-interactive stdin, stop-kills-infinite-loop, ownership, concurrency limit).
+interactive stdin, stop-kills-infinite-loop, ownership, concurrency limit),
+**and the v4 platform**: contest lifecycle + server-side time enforcement,
+penalty scoring, rating finalization (idempotent), progressive hint
+unlock, editorial gating, discussion CRUD/upvote/moderation, percentile
+math, 50-problem bank integrity with reference solutions Accepted through
+the judge, similarity flagging of renamed copies, study plans, profile
+extras and admin analytics/CSV.
 
 ### Streaming / detection API
 
@@ -265,13 +344,30 @@ interactive stdin, stop-kills-infinite-loop, ownership, concurrency limit).
 `/api/run`, `/api/submit`, `/api/custom` also accept `language: "auto"` and
 return the detection result alongside structured `errors`.
 
+### Platform API (v4)
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/contests` · `GET /api/contests/{id}` | Contest list/detail (problems locked pre-start) |
+| `POST /api/contests/{id}/join` | Register for a contest |
+| `POST /api/contests/{id}/submit` | Contest submission (time-enforced, scored) |
+| `GET /api/contests/{id}/leaderboard` | Live/frozen/final board; finalizes rating after end |
+| `POST /api/admin/contests` · `DELETE /api/admin/contests/{id}` | Admin contest management |
+| `GET /api/problems/{slug}/hints` · `POST …/hints/{id}/unlock` | Progressive hints |
+| `GET /api/problems/{slug}/editorial?reveal=true` | Editorial (solve-gated) |
+| `GET/POST /api/problems/{slug}/discussion` | Threads + replies |
+| `POST /api/discussion/{id}/vote` · `DELETE /api/discussion/{id}` | Upvote toggle, moderation |
+| `GET /api/problems/{slug}/percentile?runtime_ms=` | Beats-% + distribution |
+| `GET /api/study-plans` · `GET /api/tags` | Plans with progress, topic/company tags |
+| `GET /api/profile/extras` | Heatmap, badges, topics, rating |
+| `GET /api/admin/analytics` · `GET /api/admin/submissions.csv` | Analytics + export |
+| `GET /api/admin/similarity-flags` | Plagiarism flags |
+
 ## Roadmap
 
-- Containerised execution (Docker/Judge0) with memory limits
-- Contests with timed windows and live standings
-- Discussion/editorials per problem, hints ladder
 - PostgreSQL option + horizontal judge workers with a queue
-- Plagiarism similarity checks across submissions
+- Judge0-style multi-host execution pool
+- Contest clarifications + virtual contests
 
 ## 2-minute demo script
 
@@ -290,6 +386,11 @@ return the detection result alongside structured `errors`.
 6. **Admin Studio** — dashboard, create a problem with visible/hidden
    tests, then PDF import: upload the sample template, review the preview,
    confirm. Close with the MyLAT judge-API story.
+7. **Platform layer (v4)** — open **Contests**: Weekly Arena is live with a
+   countdown; join, submit, watch score + penalty land on the leaderboard.
+   Back in a problem, unlock a **Hint**, read the **Editorial** after
+   solving, post in **Discussion**. Submit shows **beats X%** with the
+   distribution chart. Finish on **Profile**: heatmap, badges, rating.
 
 ## Resume bullets
 
@@ -307,18 +408,23 @@ return the detection result alongside structured `errors`.
   shipped a dependency-free **PHP client + MySQL schema** to integrate it
   into a PHP assessment platform (MyLAT) without executing candidate code
   in the web process.
+- Built the **contest + learning platform layer**: timed contests with
+  server-side time enforcement, penalty scoring, frozen leaderboards and
+  Elo-style rating; editorials with progressive hints; discussion with
+  upvotes/moderation; runtime-percentile analytics; study plans;
+  token-similarity plagiarism detection; admin analytics with CSV export;
+  and a 60-problem original bank with machine-verified test data.
+  Containerised with Docker Compose resource limits and an optional
+  per-run container sandbox (no network, CPU/memory/pids caps).
 
 ## Deploy (Docker / Render)
 
 ```bash
 docker build -t compiler .
-docker run -p 8000:8000 -e CODEARENA_ADMIN_PASSWORD='<strong-password>' compiler
-# open http://127.0.0.1:8000  (health: /api/health)
+docker run -p 8000:8000 -e CODEARENA_ADMIN_PASSWORD=<strong-password> compiler
 ```
 
 On **Render**: Dashboard → New → Blueprint → select this repo. The
-included `render.yaml` creates a free Docker web service with health check
-`/api/health` and auto-generated admin/student/API-key secrets (visible in
-Render → Environment). The app binds `0.0.0.0:$PORT`. Free-tier disk is
-ephemeral: SQLite reseeds on restart, so data does not persist across
-deploys — use a persistent disk or PostgreSQL for production data.
+included `render.yaml` provisions a free Docker web service with a
+health check on `/api/health` and generated secrets. Note: free-tier
+SQLite is ephemeral and reseeds on restart.

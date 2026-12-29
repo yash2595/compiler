@@ -411,3 +411,56 @@ body.light-theme .terminal-mount{background:#f6f8fa}
 [hidden]{display:none!important}
 .hero-code{white-space:pre-wrap;word-break:break-word;line-height:1.65}
 .workspace-v3{height:calc(100vh - 196px);min-height:580px}
+
+/* v4 platform layer */
+.badge-company{background:rgba(167,139,250,.14);color:#c4b5fd;border:1px solid rgba(167,139,250,.35)}
+.contest-card h2{margin:0}
+.contest-meta{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.contest-meta span{border:1px solid var(--border-soft);border-radius:999px;padding:3px 10px;font-size:12.5px;color:var(--muted)}
+.contest-when{margin-bottom:14px}
+.contest-clock{text-align:center;min-width:210px;padding:14px 18px}
+.clock-num{font-family:var(--mono);font-size:34px;font-weight:700;letter-spacing:.04em;color:var(--accent)}
+.contest-layout{align-items:start}
+.contest-problem{display:flex;gap:12px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--border-soft)}
+.contest-problem:last-child{border-bottom:none}
+.prob-letter{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:rgba(52,211,153,.12);color:var(--accent);font-weight:800;flex:none}
+.contest-submit{margin-top:20px;border-top:1px solid var(--border-soft);padding-top:16px}
+.code-input{font-family:var(--mono);font-size:13.5px;line-height:1.55}
+.contest-board td.cell-solved{background:rgba(52,211,153,.10);color:var(--accent);font-weight:700}
+.contest-board td.cell-attempted{background:rgba(251,191,36,.08);color:var(--amber)}
+.contest-board td.cell-none{color:var(--faint)}
+.plan-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-top:16px}
+.plan-item{display:flex;gap:10px;align-items:center;border:1px solid var(--border-soft);border-radius:12px;padding:10px 12px;color:var(--text)}
+.plan-item:hover{border-color:var(--accent);text-decoration:none}
+.plan-item.done{border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.06)}
+.plan-day{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);flex:none}
+.plan-title{flex:1;font-weight:600;font-size:14px}
+.hint-card{border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;margin:10px 0}
+.hint-card p{margin:8px 0 0}
+.editorial-body{margin:12px 0}
+.code-block{background:var(--bg);border:1px solid var(--border-soft);border-radius:12px;padding:14px;overflow:auto;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre}
+.disc-new{display:flex;flex-direction:column;gap:8px;margin:12px 0 18px}
+.disc-post{border:1px solid var(--border-soft);border-radius:14px;padding:14px;margin:12px 0}
+.disc-head{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.disc-title{font-weight:750;font-size:16px;margin-top:10px}
+.disc-body{margin-top:6px}
+.disc-replies{margin-left:22px;border-left:2px solid var(--border-soft);padding-left:14px}
+.disc-replies .disc-post{border:none;padding:10px 0;margin:6px 0}
+.reply-box{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.vote-btn.voted{color:var(--accent);border-color:rgba(52,211,153,.5)}
+.percentile-box{border:1px solid var(--border-soft);border-radius:14px;padding:14px 16px;margin:14px 0}
+.dist-chart{display:flex;align-items:flex-end;gap:5px;height:74px;margin:12px 0 6px}
+.dist-bar{flex:1;background:rgba(96,165,250,.35);border-radius:4px 4px 0 0;min-height:6px}
+.dist-bar.you{background:var(--accent)}
+.heatmap{display:grid;grid-template-rows:repeat(7,11px);grid-auto-flow:column;grid-auto-columns:minmax(11px,1fr);gap:3px;overflow-x:auto;padding-bottom:6px}
+.heat-cell{width:100%;height:11px;border-radius:3px;background:rgba(148,163,184,.14)}
+.heat-1{background:rgba(52,211,153,.30)}.heat-2{background:rgba(52,211,153,.52)}
+.heat-3{background:rgba(52,211,153,.76)}.heat-4{background:var(--accent)}
+.topic-row{display:flex;gap:12px;align-items:center;margin:9px 0}
+.topic-row span{width:120px;font-weight:600;font-size:14px}
+.badge-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.badge-card{border:1px solid var(--border-soft);border-radius:14px;padding:14px;text-align:center}
+.badge-card.locked{opacity:.45}
+.badge-card.earned{border-color:rgba(251,191,36,.5);background:rgba(251,191,36,.06)}
+.badge-medal{font-size:26px;color:var(--amber);line-height:1.2}
+@media (max-width:900px){.contest-layout{grid-template-columns:1fr}.clock-num{font-size:26px}}

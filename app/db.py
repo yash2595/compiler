@@ -78,6 +78,99 @@ CREATE TABLE IF NOT EXISTS submissions (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- v4 platform layer -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS editorials (
+    problem_id INTEGER PRIMARY KEY REFERENCES problems(id) ON DELETE CASCADE,
+    approach TEXT NOT NULL DEFAULT '',
+    complexity TEXT NOT NULL DEFAULT '',
+    reference_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS hints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hint_unlocks (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hint_id INTEGER NOT NULL REFERENCES hints(id) ON DELETE CASCADE,
+    unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, hint_id)
+);
+CREATE TABLE IF NOT EXISTS discussion_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    parent_id INTEGER REFERENCES discussion_posts(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS discussion_votes (
+    post_id INTEGER NOT NULL REFERENCES discussion_posts(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (post_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS contests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    starts_at TEXT NOT NULL,          -- UTC ISO 'YYYY-MM-DD HH:MM:SS'
+    ends_at TEXT NOT NULL,
+    penalty_minutes INTEGER NOT NULL DEFAULT 10,
+    freeze_minutes INTEGER NOT NULL DEFAULT 0,  -- leaderboard frozen last N min
+    is_published INTEGER NOT NULL DEFAULT 1,
+    rated_finalized INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS contest_problems (
+    contest_id INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    points INTEGER NOT NULL DEFAULT 100,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (contest_id, problem_id)
+);
+CREATE TABLE IF NOT EXISTS contest_participants (
+    contest_id INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (contest_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS study_plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    days INTEGER NOT NULL DEFAULT 30
+);
+CREATE TABLE IF NOT EXISTS study_plan_items (
+    plan_id INTEGER NOT NULL REFERENCES study_plans(id) ON DELETE CASCADE,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    day INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (plan_id, problem_id)
+);
+CREATE TABLE IF NOT EXISTS similarity_flags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contest_id INTEGER REFERENCES contests(id) ON DELETE CASCADE,
+    submission_a INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+    submission_b INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+    similarity REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (submission_a, submission_b)
+);
+CREATE TABLE IF NOT EXISTS rating_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    contest_id INTEGER REFERENCES contests(id) ON DELETE SET NULL,
+    old_rating INTEGER NOT NULL,
+    new_rating INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_test_cases_problem ON test_cases(problem_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_submissions_user ON submissions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id, created_at DESC);
@@ -109,9 +202,22 @@ def connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# Columns added after v3 — applied to pre-existing databases too.
+_MIGRATIONS = [
+    ("users", "rating", "INTEGER NOT NULL DEFAULT 1500"),
+    ("problems", "company_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("submissions", "contest_id", "INTEGER REFERENCES contests(id) ON DELETE SET NULL"),
+    ("submissions", "memory_kb", "INTEGER"),
+]
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        for table, column, decl in _MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -146,6 +252,7 @@ def problem_from_row(row: sqlite3.Row, tests: list[sqlite3.Row] | None = None,
         "examples": loads(row["examples_json"], []),
         "difficulty": row["difficulty"],
         "tags": loads(row["tags_json"], []),
+        "company_tags": loads(row["company_tags_json"], []) if "company_tags_json" in row.keys() else [],
         "starter_code": loads(row["starter_code_json"], {}),
         "time_limit_ms": row["time_limit_ms"],
         "is_published": bool(row["is_published"]),
@@ -181,4 +288,5 @@ def public_user(row: sqlite3.Row | dict) -> dict[str, Any]:
         "display_name": data.get("display_name") or data["username"],
         "role": data["role"],
         "created_at": data.get("created_at"),
+        "rating": data.get("rating", 1500),
     }
