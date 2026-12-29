@@ -422,9 +422,9 @@ function viewAuth(mode) {
     <p style="color:var(--muted);margin-top:16px">${isLogin
       ? `New here? <a href="#/register">Create an account</a>`
       : `Already registered? <a href="#/login">Log in</a>`}</p>
-    <div class="demo-box"><strong>Demo accounts (local only)</strong><br>
-      Admin — <code>admin@codearena.local</code> / <code>Admin@123</code><br>
-      Student — <code>student@codearena.local</code> / <code>Student@123</code></div>
+    ${isLogin ? `<div class="demo-box"><strong>Just looking around?</strong><br>
+      Demo account — <code>student@codearena.local</code> / <code>Student@123</code><br>
+      <button type="button" class="btn" id="demoLogin" style="margin-top:10px">Try demo account</button></div>` : ""}
   </section></div>`;
   $("#authForm").onsubmit = async ev => {
     ev.preventDefault();
@@ -444,6 +444,25 @@ function viewAuth(mode) {
       $("#authError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
       btn.disabled = false;
       btn.textContent = isLogin ? "Log in" : "Create account";
+    }
+  };
+  const demoBtn = $("#demoLogin");
+  if (demoBtn) demoBtn.onclick = async () => {
+    demoBtn.disabled = true;
+    demoBtn.innerHTML = '<span class="spinner"></span> Signing in…';
+    try {
+      const { user } = await api("/api/auth/login", { method: "POST",
+        body: JSON.stringify({ identifier: "student@codearena.local",
+                               password: "Student@123" }) });
+      state.user = user;
+      renderAuthArea();
+      toast(`Welcome, ${user.display_name}! You are in the demo account.`);
+      location.hash = next ? decodeURIComponent(next) : "#/problems";
+      route();
+    } catch (e) {
+      $("#authError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+      demoBtn.disabled = false;
+      demoBtn.textContent = "Try demo account";
     }
   };
 }

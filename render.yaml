@@ -13,8 +13,7 @@ services:
       # Read it in Render Dashboard -> compiler -> Environment.
       - key: CODEARENA_ADMIN_PASSWORD
         generateValue: true
-      - key: CODEARENA_STUDENT_PASSWORD
-        generateValue: true
+      # Demo student password is fixed in code (public demo account).
       - key: CODEARENA_API_KEY
         generateValue: true
       - key: CODEARENA_TIME_LIMIT
