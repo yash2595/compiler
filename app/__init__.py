@@ -1,0 +1,1 @@
+"""CodeArena — personal online judge."""

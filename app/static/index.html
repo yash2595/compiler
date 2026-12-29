@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CodeArena — Practice. Judge. Prove it.</title>
+<meta name="description" content="CodeArena is a professional online judge: auto language detection, live streaming terminal, five languages, visible and hidden test judging, admin problem studio and PDF import.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%232fbf8f%27/%3E%3Ctext x=%2716%27 y=%2721%27 font-size=%2713%27 font-family=%27monospace%27 font-weight=%27bold%27 text-anchor=%27middle%27 fill=%27%2305231a%27%3E%26lt;/%26gt;%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.min.css">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/">
+    <span class="brand-mark">&lt;/&gt;</span>
+    <span class="brand-text"><strong>CodeArena</strong><small>Online Judge Platform</small></span>
+  </a>
+  <nav class="main-nav" id="mainNav">
+    <a href="#/" data-nav="home">Home</a>
+    <a href="#/problems" data-nav="problems">Problems</a>
+    <a href="#/leaderboard" data-nav="leaderboard">Leaderboard</a>
+    <a href="#/admin" data-nav="admin" id="navAdmin" hidden>Admin Studio</a>
+  </nav>
+  <div class="topbar-right">
+    <span id="serverStatus" class="server-status"><span class="dot"></span>connecting</span>
+    <span id="authArea" class="auth-area"></span>
+  </div>
+</header>
+
+<main id="app" class="app"><div class="page-loading">Loading CodeArena…</div></main>
+
+<footer class="footer">
+  <span>CodeArena — built by Yash Mishra</span>
+  <span class="footer-dot">·</span>
+  <span>FastAPI judge microservice · SQLite · Monaco editor</span>
+  <span class="footer-dot">·</span>
+  <a href="#/problems">Start solving</a>
+</footer>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script>
+window.MonacoEnvironment = { getWorker: () => new Worker(URL.createObjectURL(
+  new Blob(["self.onmessage=function(){}"], { type: "text/javascript" }))) };
+</script>
+<script src="/static/vendor/xterm/xterm.min.js"></script>
+<script src="/static/vendor/monaco/vs/loader.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

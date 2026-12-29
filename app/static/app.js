@@ -1,0 +1,1802 @@
+"use strict";
+/* CodeArena SPA — hash routing, session auth, Monaco workspace, admin studio. */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const appEl = $("#app");
+
+const state = {
+  user: null,
+  languages: [],
+  editor: null,          // Monaco instance or null (fallback textarea)
+  monacoReady: false,
+  currentProblem: null,
+  currentLanguage: localStorage.getItem("ca-language") || "python",
+};
+
+const LANG_LABELS = { python: "Python 3", javascript: "JavaScript (Node)",
+  cpp: "C++17", c: "C11", java: "Java" };
+const MONACO_LANG = { python: "python", javascript: "javascript", cpp: "cpp",
+  c: "c", java: "java" };
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function toast(message, isError = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (isError ? " error" : "");
+  el.textContent = message;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    credentials: "same-origin",
+    ...options,
+  });
+  let body = null;
+  try { body = await res.json(); } catch { /* non-JSON */ }
+  if (!res.ok) {
+    const detail = body?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map(d => d.msg).join("; ")
+      : (detail || `Request failed (${res.status})`);
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+function badge(difficulty) {
+  return `<span class="badge badge-${esc(difficulty)}">${esc(difficulty)}</span>`;
+}
+function verdictClass(v) { return "verdict verdict-" + String(v).split(" ")[0]; }
+function fmtDate(s) {
+  if (!s) return "—";
+  const d = new Date(s.replace(" ", "T") + "Z");
+  return isNaN(d) ? s : d.toLocaleString(undefined,
+    { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+function renderMarkdown(text) {
+  // Minimal, safe markdown-ish rendering (escape first, then format).
+  let html = esc(text);
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>")
+             .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  return html.split(/\n{2,}/).map(block => {
+    const lines = block.split("\n");
+    if (lines.every(l => /^\s*[-*]\s+/.test(l))) {
+      return "<ul>" + lines.map(l =>
+        `<li>${l.replace(/^\s*[-*]\s+/, "")}</li>`).join("") + "</ul>";
+    }
+    if (/^#{1,3}\s/.test(lines[0])) {
+      const level = lines[0].match(/^#+/)[0].length + 2;
+      return `<h${level}>${lines[0].replace(/^#+\s*/, "")}</h${level}>` +
+        (lines.length > 1 ? `<p>${lines.slice(1).join("<br>")}</p>` : "");
+    }
+    return `<p>${lines.join("<br>")}</p>`;
+  }).join("");
+}
+function loading(label = "Loading…") {
+  appEl.innerHTML = `<div class="page-loading">${esc(label)}</div>`;
+}
+function requireLogin(next) {
+  if (state.user) return true;
+  toast("Log in to continue.", true);
+  location.hash = "#/login?next=" + encodeURIComponent(next || location.hash);
+  return false;
+}
+
+/* ---------------- header / session ---------------- */
+function renderAuthArea() {
+  const area = $("#authArea");
+  $("#navAdmin").hidden = !(state.user && state.user.role === "admin");
+  if (!state.user) {
+    area.innerHTML = `<a class="btn btn-ghost btn-sm" href="#/login">Log in</a>
+      <a class="btn btn-primary btn-sm" href="#/register">Sign up</a>`;
+    return;
+  }
+  const u = state.user;
+  area.innerHTML = `
+    <a class="user-chip" href="#/profile">
+      <span class="avatar">${esc((u.display_name || u.username)[0].toUpperCase())}</span>
+      ${esc(u.display_name || u.username)}
+      ${u.role === "admin" ? '<span class="role-badge">Admin</span>' : ""}
+    </a>
+    <button class="btn btn-ghost btn-sm" id="logoutBtn">Log out</button>`;
+  $("#logoutBtn").onclick = async () => {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    state.user = null;
+    renderAuthArea();
+    toast("Logged out. See you in the arena.");
+    location.hash = "#/";
+    route();
+  };
+}
+async function refreshSession() {
+  try {
+    const [me, health] = await Promise.all([api("/api/auth/me"), api("/api/health")]);
+    state.user = me.user;
+    state.languages = health.languages;
+    const st = $("#serverStatus");
+    st.className = "server-status ok";
+    st.innerHTML = `<span class="dot"></span>judge online · ${health.published_problems} problems`;
+  } catch {
+    const st = $("#serverStatus");
+    st.className = "server-status down";
+    st.innerHTML = `<span class="dot"></span>judge offline`;
+  }
+  renderAuthArea();
+}
+
+/* ---------------- home ---------------- */
+async function viewHome() {
+  appEl.className = "app";
+  loading();
+  let problems = [], board = [], health = null;
+  try {
+    [health, { problems }, { leaderboard: board }] = await Promise.all([
+      api("/api/health"), api("/api/problems"), api("/api/leaderboard?limit=5")]);
+  } catch (e) { toast(e.message, true); }
+  const byDiff = d => problems.filter(p => p.difficulty === d).length;
+  const langs = (health?.languages || []).filter(l => l.available)
+    .map(l => l.label).join(" · ");
+  appEl.innerHTML = `
+  <section class="hero">
+    <div class="hero-eyebrow">Professional Online Judge</div>
+    <h1>Practice. Submit. <em>Prove it.</em></h1>
+    <p>Paste code in any of five languages — CodeArena detects it, runs it
+       live in a real terminal, and judges it on visible + hidden tests.
+       Every verdict is earned.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#/problems">Start solving →</a>
+      ${state.user
+        ? `<a class="btn" href="#/profile">My progress</a>`
+        : `<a class="btn" href="#/register">Create free account</a>`}
+      ${state.user?.role === "admin"
+        ? `<a class="btn" href="#/admin">Open Admin Studio</a>` : ""}
+    </div>
+    <div class="hero-code"><span class="s">$</span> g++ -O2 -std=c++17 -o solution solution.cpp
+<span class="s">$</span> ./solution
+8
+<span class="ok">✓ Accepted</span> · 5/5 tests · 42 ms
+<span class="s">language auto-detected · C++17 · 99%</span></div>
+  </section>
+
+  <div class="stat-grid">
+    <div class="stat-card"><div class="num">${problems.length}</div><div class="label">Published problems</div></div>
+    <div class="stat-card"><div class="num">${byDiff("Easy")} / ${byDiff("Medium")} / ${byDiff("Hard")}</div><div class="label">Easy / Medium / Hard</div></div>
+    <div class="stat-card"><div class="num">${(health?.languages || []).filter(l => l.available).length} languages</div><div class="label">${esc(langs || "judge offline")}</div></div>
+    <div class="stat-card"><div class="num">${board.reduce((a, b) => a + b.solved, 0)}</div><div class="label">Problems solved by the community</div></div>
+  </div>
+
+  <div class="feature-grid">
+    <div class="card feature-card">
+      <h3>Live terminal, real errors</h3>
+      <p>Code streams into a real terminal as it runs — compile steps,
+         output line by line, type stdin while it runs, stop it anytime.
+         Errors come back with type, message and the exact line highlighted.</p></div>
+    <div class="card feature-card">
+      <h3>Admin problem studio</h3>
+      <p>Create problems with visible + hidden test cases, publish or keep
+         drafts, and bulk-import whole problem sets from a templated PDF
+         with a review-before-publish preview.</p></div>
+    <div class="card feature-card">
+      <h3>Progress that shows</h3>
+      <p>Solved counts by difficulty, streaks, submission history and a
+         live leaderboard — your practice, measured.</p></div>
+  </div>
+
+  <div class="grid-2">
+    <section class="card">
+      <div class="section-head"><h2>Featured problems</h2>
+        <a href="#/problems">View all →</a></div>
+      ${problems.slice(0, 5).map(p => `
+        <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border-soft)">
+          <span class="${p.user_status === "solved" ? "status-solved" : "status-none"}">
+            ${p.user_status === "solved" ? "✓" : "○"}</span>
+          <a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
+          <span style="margin-left:auto">${badge(p.difficulty)}</span>
+        </div>`).join("") || '<p class="empty-state">No problems yet.</p>'}
+    </section>
+    <section class="card">
+      <div class="section-head"><h2>Top solvers</h2>
+        <a href="#/leaderboard">Leaderboard →</a></div>
+      ${board.length ? board.map(e => `
+        <div style="display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border-soft)">
+          <span class="rank-medal">#${e.rank}</span>
+          <strong>${esc(e.display_name)}</strong>
+          <span style="margin-left:auto;color:var(--muted)">${e.solved} solved</span>
+        </div>`).join("") : '<p class="empty-state">No solvers yet — be the first.</p>'}
+    </section>
+  </div>`;
+}
+
+/* ---------------- problems list ---------------- */
+async function viewProblems() {
+  appEl.className = "app";
+  loading("Loading problems…");
+  let data;
+  try { data = await api("/api/problems"); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  const all = data.problems;
+  appEl.innerHTML = `
+    <div class="section-head"><div><h1>Problems</h1>
+      <p>${all.length} published · solve in Python, JavaScript, C++, C or Java</p></div></div>
+    <div class="toolbar">
+      <input class="input search" id="probSearch" type="search"
+             placeholder="Search by title, slug or tag…">
+      ${["All", "Easy", "Medium", "Hard"].map((d, i) =>
+        `<button class="chip ${i === 0 ? "active" : ""}" data-diff="${d}">${d}</button>`).join("")}
+      <select class="input" id="tagFilter">
+        <option value="">All tags</option>
+        ${data.tags.map(t => `<option>${esc(t)}</option>`).join("")}
+      </select>
+    </div>
+    <section class="card" style="padding:6px 10px">
+      <table class="data"><thead><tr>
+        <th style="width:44px">Status</th><th>Title</th><th>Difficulty</th>
+        <th>Tags</th><th>Acceptance</th><th>Submissions</th>
+      </tr></thead><tbody id="probRows"></tbody></table>
+      <div id="probEmpty" class="empty-state" hidden>No problems match your filters.</div>
+    </section>`;
+  let diff = "All";
+  const render = () => {
+    const q = $("#probSearch").value.toLowerCase();
+    const tag = $("#tagFilter").value;
+    const rows = all.filter(p =>
+      (diff === "All" || p.difficulty === diff) &&
+      (!tag || p.tags.includes(tag)) &&
+      (!q || (p.title + " " + p.slug + " " + p.tags.join(" ")).toLowerCase().includes(q)));
+    $("#probRows").innerHTML = rows.map(p => `<tr>
+      <td class="${p.user_status === "solved" ? "status-solved"
+        : p.user_status === "attempted" ? "status-attempted" : "status-none"}"
+        title="${p.user_status || "not attempted"}">
+        ${p.user_status === "solved" ? "✓" : p.user_status === "attempted" ? "◐" : "○"}</td>
+      <td><a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
+          <div style="color:var(--faint);font-size:12.5px">${esc(p.slug)}</div></td>
+      <td>${badge(p.difficulty)}</td>
+      <td>${p.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join(" ")}</td>
+      <td>${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</td>
+      <td>${p.submissions}</td></tr>`).join("");
+    $("#probEmpty").hidden = rows.length > 0;
+  };
+  $("#probSearch").oninput = render;
+  $("#tagFilter").onchange = render;
+  $$("[data-diff]").forEach(btn => btn.onclick = () => {
+    diff = btn.dataset.diff;
+    $$("[data-diff]").forEach(b => b.classList.toggle("active", b === btn));
+    render();
+  });
+  render();
+}
+
+/* ---------------- auth views ---------------- */
+function viewAuth(mode) {
+  appEl.className = "app";
+  const isLogin = mode === "login";
+  const next = new URLSearchParams(location.hash.split("?")[1] || "").get("next");
+  appEl.innerHTML = `
+  <div class="auth-wrap"><section class="card">
+    <h1>${isLogin ? "Welcome back" : "Join CodeArena"}</h1>
+    <p class="sub">${isLogin ? "Log in to run code, submit solutions and track progress."
+                             : "Create your account and start solving in under a minute."}</p>
+    <div id="authError"></div>
+    <form id="authForm">
+      ${isLogin ? "" : `
+      <div class="field"><label>Display name</label>
+        <input class="input" name="display_name" autocomplete="name" placeholder="Your name"></div>
+      <div class="field"><label>Username</label>
+        <input class="input" name="username" required minlength="3" autocomplete="username" placeholder="e.g. yash_codes"></div>`}
+      <div class="field"><label>${isLogin ? "Email or username" : "Email"}</label>
+        <input class="input" name="${isLogin ? "identifier" : "email"}" required
+               autocomplete="${isLogin ? "username" : "email"}"
+               placeholder="${isLogin ? "you@example.com" : "you@example.com"}"></div>
+      <div class="field"><label>Password</label>
+        <input class="input" name="password" type="password" required minlength="${isLogin ? 1 : 8}"
+               autocomplete="${isLogin ? "current-password" : "new-password"}"
+               placeholder="${isLogin ? "Your password" : "At least 8 characters"}"></div>
+      <button class="btn btn-primary" style="width:100%" id="authSubmit">
+        ${isLogin ? "Log in" : "Create account"}</button>
+    </form>
+    <p style="color:var(--muted);margin-top:16px">${isLogin
+      ? `New here? <a href="#/register">Create an account</a>`
+      : `Already registered? <a href="#/login">Log in</a>`}</p>
+    <div class="demo-box"><strong>Demo accounts (local only)</strong><br>
+      Admin — <code>admin@codearena.local</code> / <code>Admin@123</code><br>
+      Student — <code>student@codearena.local</code> / <code>Student@123</code></div>
+  </section></div>`;
+  $("#authForm").onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $("#authSubmit");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Please wait…';
+    const payload = Object.fromEntries(new FormData(ev.target).entries());
+    try {
+      const { user } = await api(`/api/auth/${isLogin ? "login" : "register"}`,
+        { method: "POST", body: JSON.stringify(payload) });
+      state.user = user;
+      renderAuthArea();
+      toast(`Welcome${isLogin ? " back" : ""}, ${user.display_name}!`);
+      location.hash = next ? decodeURIComponent(next) : "#/problems";
+      route();
+    } catch (e) {
+      $("#authError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+      btn.disabled = false;
+      btn.textContent = isLogin ? "Log in" : "Create account";
+    }
+  };
+}
+
+/* ---------------- problem workspace (v3) ----------------
+   Auto language detection, live streaming terminal (SSE + xterm.js),
+   structured errors with editor markers, test-case panel with live
+   per-test status, resizable split panes, editor settings. */
+
+function codeStorageKey(slug, lang) { return `ca-code:${slug}:${lang}`; }
+function getCode() {
+  return state.editor ? state.editor.getValue() : $("#fallbackEditor").value;
+}
+function setCode(value) {
+  if (state.editor) state.editor.setValue(value);
+  else $("#fallbackEditor").value = value;
+}
+
+/* Client-side mirror of app/detect.py for instant feedback while typing.
+   The backend detector is the source of truth when code actually runs. */
+const DETECT_RULES = {
+  python: [[/^\s*def\s+\w+\s*\(/m, 6], [/^\s*(import|from)\s+[\w.]+/m, 4],
+    [/\bprint\s*\(/, 3], [/\binput\s*\(/, 3], [/__main__/, 8],
+    [/\b(self|None|True|False|elif|lambda)\b/, 3], [/\bsys\.stdin\b/, 6],
+    [/#include\s*</, -10], [/console\.log/, -8], [/public\s+(static\s+)?class/, -10]],
+  javascript: [[/console\.log\s*\(/, 8], [/\b(const|let|var)\s+\w+\s*=/, 5],
+    [/\bfunction\s+\w*\s*\(/, 5], [/=>/, 4], [/require\s*\(\s*['"]/, 6],
+    [/process\.(stdin|stdout)/, 7], [/readFileSync/, 7],
+    [/#include\s*</, -10], [/^\s*def\s+\w+\s*\(/m, -8], [/std::/, -8]],
+  java: [[/public\s+class\s+\w+/, 9], [/public\s+static\s+void\s+main/, 10],
+    [/import\s+java\./, 9], [/System\.(out|in)/, 8], [/Scanner\s+\w+\s*=\s*new/, 8],
+    [/#include\s*</, -10], [/console\.log/, -8], [/std::/, -8]],
+  cpp: [[/#include\s*<\s*bits\/stdc\+\+\.h\s*>/, 10],
+    [/#include\s*<\s*(iostream|vector|string|algorithm|map|set|queue)\s*>/, 8],
+    [/std::/, 7], [/using\s+namespace\s+std/, 9], [/(cin|cout)\s*(>>|<<)/, 8],
+    [/vector\s*</, 6], [/printf\s*\(/, -2], [/console\.log/, -8],
+    [/public\s+class/, -9]],
+  c: [[/#include\s*<\s*(stdio|stdlib|string|math)\.h\s*>/, 9],
+    [/printf\s*\(/, 7], [/scanf\s*\(/, 8], [/(malloc|calloc|free)\s*\(/, 6],
+    [/int\s+main\s*\(\s*(void)?\s*\)/, 5],
+    [/bits\/stdc\+\+/, -10], [/std::|using\s+namespace/, -10],
+    [/(cin|cout)\s*(>>|<<)/, -10], [/console\.log/, -8], [/public\s+class/, -9]],
+};
+function detectClient(code) {
+  const scores = {};
+  for (const [lang, rules] of Object.entries(DETECT_RULES)) {
+    scores[lang] = rules.reduce((sum, [re, w]) => sum + (re.test(code) ? w : 0), 0);
+  }
+  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+  const [best, bestScore] = ranked[0];
+  const second = Math.max(ranked[1]?.[1] ?? 0, 0);
+  if (!code.trim() || bestScore < 3) return { language: null, confidence: 0, scores };
+  const positive = Object.values(scores).reduce((s, v) => s + Math.max(v, 0), 0) || 1;
+  const confidence = Math.min(0.99,
+    0.55 * (bestScore / positive) + 0.45 * ((bestScore - second) / bestScore) + 0.15);
+  return { language: confidence < 0.45 ? null : best, confidence, scores };
+}
+
+const ws = {  // workspace runtime state
+  mode: localStorage.getItem("ca-language-mode") || "auto",  // auto | manual
+  manualLanguage: localStorage.getItem("ca-language") || "python",
+  detected: null, confidence: 0,
+  executionId: null, eventSource: null, running: false,
+  terminal: null, termFallback: false, stdinBuffer: "",
+  customTests: [], testStates: {}, timerId: null, timerSec: 0, timerOn: false,
+  settings: JSON.parse(localStorage.getItem("ca-editor-settings") ||
+    '{"fontSize":14,"tabSize":4,"theme":"dark"}'),
+};
+function effectiveLanguage() {
+  return ws.mode === "auto" && ws.detected ? ws.detected : ws.manualLanguage;
+}
+
+function applyEditorSettings() {
+  document.body.classList.toggle("light-theme", ws.settings.theme === "light");
+  if (state.editor && window.monaco) {
+    state.editor.updateOptions({ fontSize: ws.settings.fontSize,
+      tabSize: ws.settings.tabSize });
+    monaco.editor.setTheme(ws.settings.theme === "light" ? "vs" : "codearena-dark");
+  }
+  const fb = $("#fallbackEditor");
+  if (fb) { fb.style.fontSize = ws.settings.fontSize + "px"; }
+  localStorage.setItem("ca-editor-settings", JSON.stringify(ws.settings));
+}
+
+function initEditor(initialCode, language, onChange) {
+  const fallback = $("#fallbackEditor");
+  fallback.value = initialCode;
+  const mount = () => {
+    if (!window.monaco) { fallback.hidden = false; return; }
+    monaco.editor.defineTheme("codearena-dark", {
+      base: "vs-dark", inherit: true,
+      rules: [
+        { token: "comment", foreground: "66738a", fontStyle: "italic" },
+        { token: "keyword", foreground: "7ee2c0" },
+        { token: "string", foreground: "e8c07d" },
+        { token: "number", foreground: "f0a35e" },
+      ],
+      colors: {
+        "editor.background": "#0b0f16",
+        "editor.foreground": "#d6deeb",
+        "editorLineNumber.foreground": "#3d4a61",
+        "editorLineNumber.activeForeground": "#98a4b5",
+        "editor.lineHighlightBackground": "#121926",
+        "editorCursor.foreground": "#2fbf8f",
+        "editor.selectionBackground": "#264f78",
+        "editorIndentGuide.background1": "#1a222e",
+        "editorWidget.background": "#12171f",
+        "editorWidget.border": "#232c3a",
+      },
+    });
+    state.editor = monaco.editor.create($("#monacoEditor"), {
+      value: initialCode,
+      language: MONACO_LANG[language] || "plaintext",
+      theme: ws.settings.theme === "light" ? "vs" : "codearena-dark",
+      fontFamily: "'JetBrains Mono', Consolas, monospace",
+      fontSize: ws.settings.fontSize, lineHeight: 21,
+      minimap: { enabled: false }, automaticLayout: true,
+      scrollBeyondLastLine: false, padding: { top: 14 },
+      tabSize: ws.settings.tabSize, wordWrap: "on",
+      renderLineHighlight: "all", smoothScrolling: true,
+      cursorBlinking: "smooth", bracketPairColorization: { enabled: true },
+    });
+    fallback.hidden = true;
+    state.editor.onDidChangeModelContent(() => onChange(state.editor.getValue()));
+    state.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
+      () => $("#runBtn")?.click());
+    state.editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter,
+      () => $("#submitBtn")?.click());
+  };
+  if (state.monacoReady) { mount(); return; }
+  if (window.require) {
+    require.config({ paths: { vs: "/static/vendor/monaco/vs" } });
+    require(["vs/editor/editor.main"], () => { state.monacoReady = true; mount(); },
+      () => { fallback.hidden = false; });
+    setTimeout(() => { if (!state.editor) fallback.hidden = false; }, 6000);
+  } else {
+    fallback.hidden = false;
+  }
+}
+
+function setEditorLanguage(lang) {
+  if (state.editor && window.monaco) {
+    monaco.editor.setModelLanguage(state.editor.getModel(),
+      MONACO_LANG[lang] || "plaintext");
+  }
+}
+function clearErrorMarkers() {
+  if (state.editor && window.monaco) {
+    monaco.editor.setModelMarkers(state.editor.getModel(), "codearena", []);
+    if (ws._decorations) ws._decorations = state.editor.deltaDecorations(ws._decorations, []);
+  }
+}
+function showErrorMarkers(errors) {
+  clearErrorMarkers();
+  if (!errors?.length || !state.editor || !window.monaco) return;
+  const model = state.editor.getModel();
+  const markers = errors.filter(e => e.line).map(e => ({
+    severity: monaco.MarkerSeverity.Error,
+    message: `${e.type}: ${e.message}`,
+    startLineNumber: Math.min(e.line, model.getLineCount()),
+    startColumn: e.column || 1,
+    endLineNumber: Math.min(e.line, model.getLineCount()),
+    endColumn: model.getLineMaxColumn(Math.min(e.line, model.getLineCount())),
+  }));
+  monaco.editor.setModelMarkers(model, "codearena", markers);
+  ws._decorations = state.editor.deltaDecorations([], markers.map(m => ({
+    range: new monaco.Range(m.startLineNumber, 1, m.endLineNumber, 1),
+    options: { isWholeLine: true, className: "error-line-decoration",
+      glyphMarginClassName: "error-glyph" },
+  })));
+}
+function jumpToLine(line) {
+  if (!line) return;
+  if (state.editor) {
+    state.editor.revealLineInCenter(line);
+    state.editor.setPosition({ lineNumber: line, column: 1 });
+    state.editor.focus();
+  } else {
+    const fb = $("#fallbackEditor");
+    const lines = fb.value.split("\n").slice(0, line - 1);
+    const pos = lines.join("\n").length + (lines.length ? 1 : 0);
+    fb.focus(); fb.setSelectionRange(pos, pos);
+  }
+}
+
+/* ---------- terminal (xterm.js with plain fallback) ---------- */
+function initTerminal() {
+  const mountEl = $("#terminalMount");
+  ws.terminal = null; ws.termFallback = false; ws.stdinBuffer = "";
+  if (window.Terminal) {
+    const term = new Terminal({
+      fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 13,
+      cursorBlink: true, convertEol: true, scrollback: 4000,
+      theme: ws.settings.theme === "light"
+        ? { background: "#f6f8fa", foreground: "#1f2328", cursor: "#1f2328" }
+        : { background: "#0b0f16", foreground: "#d6deeb", cursor: "#34d399",
+            selectionBackground: "#264f78" },
+    });
+    term.open(mountEl);
+    ws.terminal = term;
+    term.writeln("\x1b[90mCodeArena terminal — Run executes here live. " +
+      "During a custom run, type input and press Enter.\x1b[0m");
+    term.onData(data => {
+      if (!ws.running || !ws.executionId) return;
+      for (const ch of data) {
+        if (ch === "\r" || ch === "\n") {
+          term.write("\r\n");
+          const line = ws.stdinBuffer + "\n";
+          ws.stdinBuffer = "";
+          api(`/api/executions/${ws.executionId}/stdin`,
+            { method: "POST", body: JSON.stringify({ data: line }) }).catch(() => {});
+        } else if (ch === "\x7f") {
+          if (ws.stdinBuffer) { ws.stdinBuffer = ws.stdinBuffer.slice(0, -1); term.write("\b \b"); }
+        } else if (ch === "\x03") {  // Ctrl+C
+          term.write("^C\r\n"); stopExecution();
+        } else if (ch >= " ") {
+          ws.stdinBuffer += ch; term.write(ch);
+        }
+      }
+    });
+  } else {
+    ws.termFallback = true;
+    mountEl.innerHTML = '<pre id="terminalFallback" class="terminal-fallback"></pre>';
+    termWrite("CodeArena terminal (fallback mode)\n", "dim");
+  }
+}
+function termWrite(text, kind = "") {
+  if (ws.terminal) {
+    const color = { cmd: "\x1b[36m", err: "\x1b[31m", ok: "\x1b[32m",
+      dim: "\x1b[90m", warn: "\x1b[33m" }[kind] || "";
+    ws.terminal.write(color + String(text).replace(/\n/g, "\r\n") +
+      (color ? "\x1b[0m" : ""));
+  } else {
+    const el = $("#terminalFallback");
+    if (el) { el.textContent += text; el.scrollTop = el.scrollHeight; }
+  }
+}
+function termClear() {
+  if (ws.terminal) ws.terminal.clear();
+  const el = $("#terminalFallback");
+  if (el) el.textContent = "";
+}
+
+/* ---------- test-case panel ---------- */
+function diffHtml(expected, actual) {
+  const exp = String(expected ?? "").replace(/\r\n/g, "\n").split("\n");
+  const act = String(actual ?? "").replace(/\r\n/g, "\n").split("\n");
+  const rows = [];
+  for (let i = 0; i < Math.max(exp.length, act.length); i++) {
+    const e = exp[i] ?? "", a = act[i] ?? "";
+    const same = e.trimEnd() === a.trimEnd();
+    rows.push(`<div class="diff-row ${same ? "" : "diff-bad"}">
+      <span class="diff-ln">${i + 1}</span>
+      <span class="diff-exp">${esc(e) || "&nbsp;"}</span>
+      <span class="diff-act">${esc(a) || "&nbsp;"}</span></div>`);
+  }
+  return `<div class="diff-box"><div class="diff-head"><span></span>
+    <span>Expected</span><span>Your output</span></div>${rows.join("")}</div>`;
+}
+function testCardHtml(t, index, kind) {
+  const st = ws.testStates[`${kind}-${index}`] || {};
+  const status = st.status || "pending";
+  const icon = { pending: "○", running: "◐", passed: "✓", failed: "✗",
+    runtime_error: "✗", tle: "◷", stopped: "■" }[status] || "○";
+  return `<div class="tc-card tc-${status}" id="tc-${kind}-${index}">
+    <div class="tc-head">
+      <span class="tc-status-icon">${icon}</span>
+      <strong>${kind === "custom" ? "Custom" : "Test"} ${index + 1}</strong>
+      <span class="badge ${kind === "hidden" ? "badge-hidden" : "badge-visible"}">
+        ${kind === "hidden" ? "hidden" : kind}</span>
+      <span class="tc-meta">${st.runtime_ms != null ? st.runtime_ms + " ms" : status}</span>
+      ${kind === "custom" ? `<button class="icon-btn" data-del-custom="${index}"
+        title="Remove custom test">✕</button>` : ""}
+    </div>
+    ${kind === "hidden"
+      ? '<p class="tc-hidden-note">Hidden test — input and expected output stay on the server.</p>'
+      : `<div class="io-grid">
+           <div><div class="io-label">Input</div><pre>${esc(t.input)}</pre></div>
+           <div><div class="io-label">Expected</div><pre>${esc(t.output)}</pre></div>
+         </div>
+         ${st.actual != null && status !== "passed"
+           ? `<div class="io-label">Diff</div>${diffHtml(t.output, st.actual)}` : ""}
+         ${st.actual != null && status === "passed"
+           ? `<div class="io-label">Your output</div><pre>${esc(st.actual)}</pre>` : ""}
+         ${st.stderr ? `<div class="io-label">Stderr</div><pre class="stderr-pre">${esc(st.stderr)}</pre>` : ""}`}
+  </div>`;
+}
+function renderTestPanel(problem) {
+  const box = $("#tab-tests");
+  if (!box) return;
+  const visible = problem.visible_tests || [];
+  const hiddenCount = problem.hidden_test_count || 0;
+  box.innerHTML = `
+    <div class="tc-toolbar">
+      <span>${visible.length} visible · ${hiddenCount} hidden · ${ws.customTests.length} custom</span>
+      <button class="btn btn-ghost btn-sm" id="addCustomTest">+ Custom test</button>
+    </div>
+    <div id="customTestForm" hidden>
+      <div class="io-grid">
+        <div class="field"><label>Input</label>
+          <textarea class="input" id="ctInput" rows="3" spellcheck="false"></textarea></div>
+        <div class="field"><label>Expected output</label>
+          <textarea class="input" id="ctOutput" rows="3" spellcheck="false"></textarea></div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="saveCustomTest">Add test case</button>
+    </div>
+    ${visible.map((t, i) => testCardHtml(t, i, "visible")).join("")}
+    ${ws.customTests.map((t, i) => testCardHtml(t, i, "custom")).join("")}
+    ${Array.from({ length: hiddenCount }, (_, i) =>
+      testCardHtml({}, i, "hidden")).join("")}`;
+  $("#addCustomTest").onclick = () => { $("#customTestForm").hidden = false; };
+  $("#saveCustomTest").onclick = () => {
+    ws.customTests.push({ input: $("#ctInput").value, output: $("#ctOutput").value });
+    localStorage.setItem(`ca-custom-tests:${problem.slug}`,
+      JSON.stringify(ws.customTests));
+    renderTestPanel(problem);
+  };
+  $$("[data-del-custom]").forEach(btn => btn.onclick = () => {
+    ws.customTests.splice(Number(btn.dataset.delCustom), 1);
+    localStorage.setItem(`ca-custom-tests:${problem.slug}`,
+      JSON.stringify(ws.customTests));
+    renderTestPanel(problem);
+  });
+}
+
+/* ---------- result / errors ---------- */
+function errorsHtml(errors) {
+  if (!errors?.length) return "";
+  return `<div class="error-list">${errors.map(e => `
+    <button class="error-card" data-jump-line="${e.line || ""}">
+      <span class="error-type">${esc(e.type)}</span>
+      ${e.line ? `<span class="error-line-no">line ${e.line}${e.column ? ":" + e.column : ""}</span>` : ""}
+      <span class="error-msg">${esc(e.message)}</span>
+      <span class="error-summary">${esc(e.summary || "")}</span>
+    </button>`).join("")}</div>`;
+}
+function wireErrorJumps(root = document) {
+  $$("[data-jump-line]", root).forEach(el => el.onclick = () =>
+    jumpToLine(Number(el.dataset.jumpLine)));
+}
+function renderResult(result, mode) {
+  const box = $("#tab-result");
+  if (!box) return;
+  const verdict = result.verdict || "—";
+  box.innerHTML = `
+    <div class="result-summary">
+      <span class="big ${verdictClass(verdict)}">
+        ${verdict === "Accepted" || verdict === "OK" ? "✓" : "✗"} ${esc(verdict)}</span>
+      ${result.total != null
+        ? `<span><strong>${result.passed}/${result.total}</strong> tests passed</span>` : ""}
+      <span class="muted">${result.runtime_ms ?? 0} ms</span>
+      ${mode === "submit" ? '<span class="badge badge-hidden">hidden tests enforced</span>' : ""}
+      ${result.message ? `<span class="warn-text">${esc(result.message)}</span>` : ""}
+    </div>
+    ${errorsHtml(result.errors)}
+    <p class="muted small">Full output is in the Terminal tab. ` +
+    `Per-test detail is in the Test Cases tab.</p>`;
+  wireErrorJumps(box);
+}
+
+/* ---------- execution streaming ---------- */
+function setRunningUI(running) {
+  ws.running = running;
+  const stop = $("#stopBtn");
+  if (stop) stop.hidden = !running;
+  ["#runBtn", "#submitBtn", "#customRunBtn"].forEach(sel => {
+    const b = $(sel); if (b) b.disabled = running;
+  });
+}
+async function stopExecution() {
+  if (!ws.executionId) return;
+  termWrite("\n[stopping…]\n", "warn");
+  await api(`/api/executions/${ws.executionId}/stop`, { method: "POST" })
+    .catch(() => {});
+}
+function switchBottomTab(name) {
+  $$("[data-btab]").forEach(t => t.classList.toggle("active", t.dataset.btab === name));
+  ["tests", "terminal", "result", "subs"].forEach(n => {
+    const el = $(`#tab-${n}`); if (el) el.hidden = n !== name;
+  });
+  if (name === "terminal" && ws.terminal) ws.terminal.focus();
+}
+
+async function startExecution(mode, problem) {
+  if (!requireLogin("#/problem/" + problem.slug)) return;
+  if (ws.running) { toast("A run is already in progress — stop it first.", true); return; }
+  clearErrorMarkers();
+  const code = getCode();
+  const language = ws.mode === "auto" ? "auto" : ws.manualLanguage;
+  const body = { mode, language, code, problem_slug: problem.slug };
+  if (mode === "custom") {
+    body.stdin = $("#customStdin")?.value || "";
+    body.interactive = !body.stdin;   // no preset input -> type in terminal
+  }
+  if (mode === "tests") {
+    body.custom_tests = ws.customTests.map(t =>
+      ({ input: t.input, output: t.output, is_visible: true }));
+    ws.testStates = {};
+    renderTestPanel(problem);
+  }
+  if (mode === "submit") { ws.testStates = {}; renderTestPanel(problem); }
+
+  let created;
+  try {
+    created = await api("/api/executions", { method: "POST", body: JSON.stringify(body) });
+  } catch (e) {
+    switchBottomTab("result");
+    $("#tab-result").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+    return;
+  }
+  ws.executionId = created.execution_id;
+  if (created.detection?.language) {
+    ws.detected = created.detection.language;
+    ws.confidence = created.detection.confidence;
+    updateDetectionPill();
+    setEditorLanguage(ws.detected);
+  }
+  setRunningUI(true);
+  switchBottomTab(mode === "custom" ? "terminal" : "tests");
+  termWrite(`\n— ${mode === "submit" ? "Submit" : mode === "tests" ? "Run tests" : "Custom run"}` +
+    ` · ${LANG_LABELS[created.language] || created.language} —\n`, "dim");
+
+  const visibleCount = (problem.visible_tests || []).length;
+  const source = new EventSource(created.events_url);
+  ws.eventSource = source;
+  const finish = (result) => {
+    source.close(); ws.eventSource = null; ws.executionId = null;
+    setRunningUI(false);
+    if (result) {
+      renderResult(result, mode);
+      if (result.errors?.length) showErrorMarkers(result.errors);
+      if (mode === "submit") {
+        toast(result.verdict === "Accepted"
+          ? `Accepted! ${result.passed}/${result.total} tests in ${result.runtime_ms} ms.`
+          : `${result.verdict} — ${result.passed}/${result.total} tests passed.`,
+          result.verdict !== "Accepted");
+        switchBottomTab("result");
+      }
+    }
+  };
+  const on = (type, fn) => source.addEventListener(type, ev => {
+    try { fn(JSON.parse(ev.data)); } catch { /* keep stream alive */ }
+  });
+  on("command", e => termWrite(e.data, "cmd"));
+  on("stdout", e => termWrite(e.data));
+  on("stderr", e => termWrite(e.data, "err"));
+  on("notice", e => termWrite(e.data, "dim"));
+  on("error", e => { termWrite((e.message || "Execution error") + "\n", "err"); });
+  on("compile_error", e => {
+    termWrite("Compilation failed.\n", "err");
+    showErrorMarkers(e.errors);
+    switchBottomTab("result");
+    renderResult({ verdict: "Compile Error", errors: e.errors,
+      runtime_ms: 0, total: null }, mode);
+  });
+  on("runtime_error", e => {
+    showErrorMarkers(e.errors);
+    termWrite((e.errors?.[0]?.summary || "Runtime error") + "\n", "err");
+  });
+  on("test_start", e => {
+    const kind = e.visible
+      ? (e.index <= visibleCount ? "visible" : "custom") : "hidden";
+    const idx = e.visible && e.index > visibleCount
+      ? e.index - visibleCount - 1 : e.index - 1;
+    ws.testStates[`${kind}-${idx}`] = { status: "running" };
+    renderTestPanel(problem);
+    termWrite(`Test ${e.index}/${e.total}${e.visible ? "" : " (hidden)"} running…\n`, "dim");
+  });
+  on("test_result", e => {
+    const kind = e.visible
+      ? (e.index <= visibleCount ? "visible" : "custom") : "hidden";
+    const idx = e.visible && e.index > visibleCount
+      ? e.index - visibleCount - 1 : e.index - 1;
+    ws.testStates[`${kind}-${idx}`] = {
+      status: e.status, runtime_ms: e.runtime_ms,
+      actual: e.actual, stderr: e.stderr };
+    renderTestPanel(problem);
+    const mark = e.status === "passed" ? "✓" : "✗";
+    termWrite(`${mark} Test ${e.index} ${e.status.replace("_", " ")} · ${e.runtime_ms} ms\n`,
+      e.status === "passed" ? "ok" : "err");
+    if (e.errors?.length) showErrorMarkers(e.errors);
+  });
+  on("exit", e => {
+    const r = e.result || {};
+    termWrite(`— finished · ${r.verdict || e.status} · ${e.runtime_ms} ms —\n`,
+      r.verdict === "Accepted" || r.verdict === "OK" ? "ok" : "warn");
+    finish(r);
+  });
+  source.onerror = () => {
+    if (ws.running) { /* server closed after exit, or transient */ }
+  };
+}
+
+function updateDetectionPill() {
+  const pill = $("#detectPill");
+  if (!pill) return;
+  if (ws.mode !== "auto") {
+    pill.textContent = `Manual · ${LANG_LABELS[ws.manualLanguage]}`;
+    pill.className = "detect-pill manual";
+    return;
+  }
+  if (ws.detected) {
+    pill.textContent = `Detected: ${LANG_LABELS[ws.detected]} · ` +
+      `${Math.round(ws.confidence * 100)}%`;
+    pill.className = "detect-pill detected";
+  } else {
+    pill.textContent = "Auto-detect: write or paste code…";
+    pill.className = "detect-pill waiting";
+  }
+}
+
+/* ---------- workspace view ---------- */
+async function viewProblem(slug) {
+  appEl.className = "app wide";
+  loading("Loading problem…");
+  let problem;
+  try { ({ problem } = await api(`/api/problems/${encodeURIComponent(slug)}`)); }
+  catch (e) {
+    appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>
+      <a class="btn" href="#/problems">← Back to problems</a>`;
+    return;
+  }
+  state.currentProblem = problem;
+  if (!state.languages.length) await refreshSession();
+  ws.customTests = JSON.parse(
+    localStorage.getItem(`ca-custom-tests:${slug}`) || "[]");
+  ws.testStates = {};
+  const starter = lang => problem.starter_code?.[lang] || "";
+  const initialLang = ws.mode === "auto" ? ws.manualLanguage : ws.manualLanguage;
+  const saved = localStorage.getItem(codeStorageKey(slug, initialLang));
+  const initialCode = saved ?? starter(initialLang);
+  const detection = detectClient(initialCode);
+  ws.detected = detection.language; ws.confidence = detection.confidence;
+
+  const langOptions = [`<option value="auto" ${ws.mode === "auto" ? "selected" : ""}>
+      Auto-detect language</option>`]
+    .concat(Object.keys(LANG_LABELS).map(key => {
+      const info = state.languages.find(l => l.key === key);
+      const available = !info || info.available;
+      return `<option value="${key}" ${available ? "" : "disabled"}
+        ${ws.mode === "manual" && key === ws.manualLanguage ? "selected" : ""}>
+        ${LANG_LABELS[key]}${available ? "" : " (unavailable)"}</option>`;
+    })).join("");
+
+  appEl.innerHTML = `
+  <div class="ws-topbar">
+    <a href="#/problems" class="back-link">← All problems</a>
+    <span class="ws-title">${esc(problem.title)}</span>
+    ${badge(problem.difficulty)}
+    <span class="timer-box" title="Practice timer">
+      <span id="timerText">00:00</span>
+      <button class="icon-btn" id="timerToggle" title="Start/pause timer">▶</button>
+      <button class="icon-btn" id="timerReset" title="Reset timer">↺</button>
+    </span>
+  </div>
+  <div class="workspace-v3" id="workspaceV3">
+    <section class="pane statement-pane" id="statementPane">
+      <div class="pane-head">
+        <button class="tab active" data-ptab="desc">Description</button>
+        <button class="tab" data-ptab="subs">Submissions</button>
+      </div>
+      <div class="pane-body" id="ptab-desc">
+        <h1>${esc(problem.title)}</h1>
+        <div class="meta">
+          ${badge(problem.difficulty)}
+          ${problem.tags.map(t => `<span class="badge badge-tag">${esc(t)}</span>`).join("")}
+          <span class="badge badge-tag">${problem.time_limit_ms} ms limit</span>
+          <span class="badge badge-tag">${problem.visible_test_count} visible +
+            ${problem.hidden_test_count} hidden tests</span>
+          ${problem.user_status === "solved" ? '<span class="badge badge-visible">✓ Solved</span>' : ""}
+          ${problem.acceptance_rate !== null
+            ? `<span class="badge badge-tag">${problem.acceptance_rate}% acceptance</span>` : ""}
+        </div>
+        ${renderMarkdown(problem.statement)}
+        ${problem.input_format ? `<h3>Input format</h3>${renderMarkdown(problem.input_format)}` : ""}
+        ${problem.output_format ? `<h3>Output format</h3>${renderMarkdown(problem.output_format)}` : ""}
+        ${problem.examples.map((ex, i) => `
+          <h3>Example ${i + 1}</h3>
+          <div class="example-box"><span class="ex-label">Input</span>${esc(ex.input)}</div>
+          <div class="example-box"><span class="ex-label">Output</span>${esc(ex.output)}</div>
+          ${ex.explanation ? `<p class="muted">${esc(ex.explanation)}</p>` : ""}`).join("")}
+        ${problem.constraints.length ? `<h3>Constraints</h3>
+          <ul>${problem.constraints.map(c => `<li><code>${esc(c)}</code></li>`).join("")}</ul>` : ""}
+      </div>
+      <div class="pane-body" id="ptab-subs" hidden>
+        <div class="empty-state">Loading submissions…</div></div>
+    </section>
+
+    <div class="splitter splitter-v" id="splitterV" title="Drag to resize"></div>
+
+    <section class="pane editor-pane" id="editorPane">
+      <div class="editor-toolbar">
+        <select id="languageSelect" aria-label="Language">${langOptions}</select>
+        <span id="detectPill" class="detect-pill waiting"></span>
+        <span class="toolbar-spacer"></span>
+        <button class="icon-btn" id="formatBtn" title="Format code">Format</button>
+        <button class="icon-btn" id="resetCode" title="Reset to starter code">Reset</button>
+        <div class="settings-wrap">
+          <button class="icon-btn" id="settingsBtn" title="Editor settings">Settings</button>
+          <div class="settings-pop" id="settingsPop" hidden>
+            <label>Font size <span id="fontSizeVal">${ws.settings.fontSize}</span>
+              <input type="range" id="fontSizeRange" min="11" max="22"
+                value="${ws.settings.fontSize}"></label>
+            <label>Tab size
+              <select id="tabSizeSelect">
+                ${[2, 4, 8].map(n => `<option ${n === ws.settings.tabSize ? "selected" : ""}>${n}</option>`).join("")}
+              </select></label>
+            <label>Theme
+              <select id="themeSelect">
+                <option value="dark" ${ws.settings.theme === "dark" ? "selected" : ""}>Dark</option>
+                <option value="light" ${ws.settings.theme === "light" ? "selected" : ""}>Light</option>
+              </select></label>
+          </div>
+        </div>
+        <button class="icon-btn" id="fullscreenBtn" title="Fullscreen workspace">⛶</button>
+        <button class="btn btn-stop" id="stopBtn" hidden>■ Stop</button>
+        <button class="btn btn-run" id="runBtn" title="Run visible + custom tests (Ctrl+Enter)">▶ Run</button>
+        <button class="btn btn-submit" id="submitBtn"
+          title="Submit against visible + hidden tests (Ctrl+Shift+Enter)">Submit</button>
+      </div>
+      <div class="editor-wrap">
+        <div id="monacoEditor"></div>
+        <textarea id="fallbackEditor" spellcheck="false" hidden
+          aria-label="Code editor"></textarea>
+      </div>
+      <div class="splitter splitter-h" id="splitterH" title="Drag to resize"></div>
+      <div class="bottom-panel" id="bottomPanel">
+        <div class="pane-head bottom-tabs">
+          <button class="tab active" data-btab="tests">Test Cases</button>
+          <button class="tab" data-btab="terminal">Terminal</button>
+          <button class="tab" data-btab="result">Result</button>
+          <button class="tab" data-btab="subs">Submissions</button>
+          <span class="toolbar-spacer"></span>
+          <span class="shortcut-hint">Ctrl+Enter run · Ctrl+Shift+Enter submit</span>
+        </div>
+        <div class="bottom-body" id="tab-tests"></div>
+        <div class="bottom-body terminal-body" id="tab-terminal" hidden>
+          <div class="terminal-actions">
+            <span class="muted small">Custom run: preset input below, or leave
+              empty and type directly in the terminal.</span>
+            <button class="btn btn-ghost btn-sm" id="termClearBtn">Clear</button>
+            <button class="btn btn-run btn-sm" id="customRunBtn">▶ Custom run</button>
+          </div>
+          <textarea class="input custom-stdin" id="customStdin" rows="2"
+            spellcheck="false" placeholder="Preset stdin (optional)…"></textarea>
+          <div id="terminalMount" class="terminal-mount"></div>
+        </div>
+        <div class="bottom-body" id="tab-result" hidden>
+          <p class="empty-state">Run the visible tests or Submit to be judged
+            on visible + hidden tests. Errors will appear here with line numbers.</p>
+        </div>
+        <div class="bottom-body" id="tab-subs" hidden>
+          <div class="empty-state">Loading submissions…</div></div>
+      </div>
+    </section>
+  </div>`;
+
+  state.editor = null;
+  applyEditorSettings();
+  renderTestPanel(problem);
+  initTerminal();
+  updateDetectionPill();
+
+  let detectTimer = null;
+  const onCodeChange = (code) => {
+    localStorage.setItem(codeStorageKey(slug, effectiveLanguage()), code);
+    clearTimeout(detectTimer);
+    detectTimer = setTimeout(() => {
+      if (ws.mode !== "auto") return;
+      const d = detectClient(code);
+      if (d.language && d.language !== ws.detected) {
+        ws.detected = d.language; ws.confidence = d.confidence;
+        setEditorLanguage(d.language);
+      } else if (d.language) {
+        ws.confidence = d.confidence;
+      }
+      updateDetectionPill();
+    }, 350);
+  };
+  initEditor(initialCode, ws.detected || initialLang, onCodeChange);
+  $("#fallbackEditor").addEventListener("input", ev => onCodeChange(ev.target.value));
+  $("#fallbackEditor").addEventListener("keydown", ev => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      (ev.shiftKey ? $("#submitBtn") : $("#runBtn"))?.click();
+    }
+  });
+
+  /* statement tabs + submissions (shared loader) */
+  async function loadSubmissions(box) {
+    if (!state.user) {
+      box.innerHTML = `<p class="empty-state">Log in to see your submissions.<br><br>
+        <a class="btn btn-primary btn-sm" href="#/login">Log in</a></p>`;
+      return;
+    }
+    try {
+      const { submissions } = await api(
+        `/api/submissions?problem_slug=${encodeURIComponent(slug)}`);
+      box.innerHTML = submissions.length ? `
+        <table class="data"><thead><tr><th>Verdict</th><th>Language</th>
+          <th>Tests</th><th>Runtime</th><th>When</th></tr></thead>
+        <tbody>${submissions.map(s => `<tr>
+          <td class="${verdictClass(s.verdict)}">${esc(s.verdict)}</td>
+          <td>${esc(LANG_LABELS[s.language] || s.language)}</td>
+          <td>${s.passed}/${s.total}</td><td>${s.runtime_ms} ms</td>
+          <td class="muted">${fmtDate(s.created_at)}</td></tr>`).join("")}
+        </tbody></table>`
+        : '<p class="empty-state">No submissions for this problem yet.</p>';
+    } catch (e) { box.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; }
+  }
+  $$("[data-ptab]").forEach(tab => tab.onclick = () => {
+    $$("[data-ptab]").forEach(t => t.classList.toggle("active", t === tab));
+    $("#ptab-desc").hidden = tab.dataset.ptab !== "desc";
+    $("#ptab-subs").hidden = tab.dataset.ptab !== "subs";
+    if (tab.dataset.ptab === "subs") loadSubmissions($("#ptab-subs"));
+  });
+  $$("[data-btab]").forEach(tab => tab.onclick = () => {
+    switchBottomTab(tab.dataset.btab);
+    if (tab.dataset.btab === "subs") loadSubmissions($("#tab-subs"));
+  });
+
+  /* language mode */
+  $("#languageSelect").onchange = ev => {
+    const value = ev.target.value;
+    localStorage.setItem(codeStorageKey(slug, effectiveLanguage()), getCode());
+    if (value === "auto") {
+      ws.mode = "auto";
+      const d = detectClient(getCode());
+      ws.detected = d.language; ws.confidence = d.confidence;
+      if (d.language) setEditorLanguage(d.language);
+    } else {
+      ws.mode = "manual";
+      ws.manualLanguage = value;
+      localStorage.setItem("ca-language", value);
+      const code = localStorage.getItem(codeStorageKey(slug, value)) ?? starter(value);
+      setCode(code);
+      setEditorLanguage(value);
+      clearErrorMarkers();
+    }
+    localStorage.setItem("ca-language-mode", ws.mode);
+    updateDetectionPill();
+  };
+  $("#resetCode").onclick = () => {
+    const lang = effectiveLanguage();
+    setCode(starter(lang));
+    localStorage.removeItem(codeStorageKey(slug, lang));
+    clearErrorMarkers();
+    toast("Starter code restored.");
+  };
+  $("#formatBtn").onclick = () => {
+    if (state.editor) {
+      state.editor.getAction("editor.action.formatDocument")?.run();
+    } else toast("Formatting needs the Monaco editor.", true);
+  };
+
+  /* settings popover */
+  $("#settingsBtn").onclick = () => { $("#settingsPop").hidden = !$("#settingsPop").hidden; };
+  document.addEventListener("click", ev => {
+    const pop = $("#settingsPop");
+    if (pop && !pop.hidden && !ev.target.closest(".settings-wrap")) pop.hidden = true;
+  });
+  $("#fontSizeRange").oninput = ev => {
+    ws.settings.fontSize = Number(ev.target.value);
+    $("#fontSizeVal").textContent = ev.target.value;
+    applyEditorSettings();
+  };
+  $("#tabSizeSelect").onchange = ev => {
+    ws.settings.tabSize = Number(ev.target.value); applyEditorSettings();
+  };
+  $("#themeSelect").onchange = ev => {
+    ws.settings.theme = ev.target.value; applyEditorSettings(); initTerminal();
+  };
+  $("#fullscreenBtn").onclick = () => {
+    const el = $("#workspaceV3");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else el.requestFullscreen?.();
+  };
+
+  /* timer */
+  const fmtTimer = () => {
+    const m = String(Math.floor(ws.timerSec / 60)).padStart(2, "0");
+    const s = String(ws.timerSec % 60).padStart(2, "0");
+    $("#timerText").textContent = `${m}:${s}`;
+  };
+  ws.timerSec = 0; ws.timerOn = false; fmtTimer();
+  $("#timerToggle").onclick = ev => {
+    ws.timerOn = !ws.timerOn;
+    ev.target.textContent = ws.timerOn ? "⏸" : "▶";
+    clearInterval(ws.timerId);
+    if (ws.timerOn) ws.timerId = setInterval(() => { ws.timerSec++; fmtTimer(); }, 1000);
+  };
+  $("#timerReset").onclick = () => { ws.timerSec = 0; fmtTimer(); };
+
+  /* resizable splitters */
+  function dragSplitter(el, onMove) {
+    el.addEventListener("mousedown", ev => {
+      ev.preventDefault();
+      const move = e2 => onMove(e2);
+      const up = () => {
+        document.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseup", up);
+        document.body.classList.remove("dragging");
+      };
+      document.body.classList.add("dragging");
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    });
+  }
+  dragSplitter($("#splitterV"), ev => {
+    const wrap = $("#workspaceV3").getBoundingClientRect();
+    const pct = Math.min(65, Math.max(22, (ev.clientX - wrap.left) / wrap.width * 100));
+    $("#statementPane").style.flex = `0 0 ${pct}%`;
+  });
+  dragSplitter($("#splitterH"), ev => {
+    const pane = $("#editorPane").getBoundingClientRect();
+    const h = Math.min(pane.height - 180, Math.max(140, pane.bottom - ev.clientY));
+    $("#bottomPanel").style.height = h + "px";
+  });
+
+  /* run actions */
+  $("#runBtn").onclick = () => startExecution("tests", problem);
+  $("#submitBtn").onclick = () => startExecution("submit", problem);
+  $("#customRunBtn").onclick = () => startExecution("custom", problem);
+  $("#stopBtn").onclick = stopExecution;
+  $("#termClearBtn").onclick = termClear;
+}
+
+/* ---------------- profile & leaderboard ---------------- */
+async function viewProfile() {
+  appEl.className = "app";
+  if (!requireLogin("#/profile")) return;
+  loading("Loading profile…");
+  let p;
+  try { p = await api("/api/profile/me"); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  const bar = (label, solved, total, color) => `
+    <div style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between">
+        <strong style="color:${color}">${label}</strong>
+        <span style="color:var(--muted)">${solved} / ${total} solved</span></div>
+      <div class="progress-track"><div class="progress-fill"
+        style="width:${total ? Math.round(solved * 100 / total) : 0}%;background:${color}"></div></div>
+    </div>`;
+  appEl.innerHTML = `
+  <section class="card profile-head">
+    <span class="avatar">${esc((p.user.display_name || p.user.username)[0].toUpperCase())}</span>
+    <div>
+      <h1 style="font-size:26px">${esc(p.user.display_name)}
+        ${p.user.role === "admin" ? '<span class="role-badge">Admin</span>' : ""}</h1>
+      <div style="color:var(--muted)">@${esc(p.user.username)} · ${esc(p.user.email)}
+        · joined ${fmtDate(p.user.created_at)}</div>
+    </div>
+    <div style="margin-left:auto;text-align:right">
+      <div style="font-size:30px;font-weight:800">${p.solved_total}</div>
+      <div style="color:var(--muted);font-size:13px">problems solved</div>
+    </div>
+  </section>
+  <div class="stat-grid">
+    <div class="stat-card"><div class="num">${p.submissions_total}</div><div class="label">Total submissions</div></div>
+    <div class="stat-card"><div class="num">${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</div><div class="label">Acceptance rate</div></div>
+    <div class="stat-card"><div class="num">${p.streak_days}</div><div class="label">Day streak</div></div>
+    <div class="stat-card"><div class="num">${p.active_days}</div><div class="label">Active days</div></div>
+  </div>
+  <div class="grid-2">
+    <section class="card"><h2 style="margin-bottom:18px">Solved by difficulty</h2>
+      ${bar("Easy", p.solved.Easy, p.problems_total.Easy, "var(--easy)")}
+      ${bar("Medium", p.solved.Medium, p.problems_total.Medium, "var(--medium)")}
+      ${bar("Hard", p.solved.Hard, p.problems_total.Hard, "var(--hard)")}
+      <a class="btn btn-primary btn-sm" href="#/problems">Solve more →</a>
+    </section>
+    <section class="card"><h2 style="margin-bottom:14px">Recent submissions</h2>
+      ${p.recent_submissions.length ? `<table class="data"><thead><tr>
+        <th>Problem</th><th>Verdict</th><th>Tests</th><th>When</th></tr></thead>
+        <tbody>${p.recent_submissions.map(s => `<tr>
+          <td><a href="#/problem/${esc(s.problem_slug)}" style="color:var(--text);font-weight:650">${esc(s.problem_title)}</a></td>
+          <td class="${verdictClass(s.verdict)}">${esc(s.verdict)}</td>
+          <td>${s.passed}/${s.total}</td>
+          <td style="color:var(--muted)">${fmtDate(s.created_at)}</td></tr>`).join("")}
+        </tbody></table>`
+      : '<p class="empty-state">No submissions yet. Your first Accepted is waiting.</p>'}
+    </section>
+  </div>`;
+}
+
+async function viewLeaderboard() {
+  appEl.className = "app";
+  loading("Loading leaderboard…");
+  let board = [];
+  try { ({ leaderboard: board } = await api("/api/leaderboard?limit=100")); }
+  catch (e) { toast(e.message, true); }
+  appEl.innerHTML = `
+  <div class="section-head"><div><h1>Leaderboard</h1>
+    <p>Ranked by distinct problems solved, then accepted submissions.</p></div></div>
+  <section class="card" style="padding:6px 10px">
+    ${board.length ? `<table class="data"><thead><tr><th>Rank</th><th>Solver</th>
+      <th>Solved</th><th>Accepted</th><th>Submissions</th><th>Last active</th></tr></thead>
+      <tbody>${board.map(e => `<tr ${state.user && e.username === state.user.username
+          ? 'style="background:rgba(52,211,153,.07)"' : ""}>
+        <td class="rank-medal">${e.rank <= 3 ? "#" + e.rank : "#" + e.rank}</td>
+        <td><strong>${esc(e.display_name)}</strong>
+            <span style="color:var(--faint)">@${esc(e.username)}</span></td>
+        <td><strong>${e.solved}</strong></td><td>${e.accepted}</td>
+        <td>${e.submissions}</td>
+        <td style="color:var(--muted)">${fmtDate(e.last_active)}</td></tr>`).join("")}
+      </tbody></table>`
+    : '<p class="empty-state">No solvers yet.</p>'}
+  </section>`;
+}
+
+/* ---------------- admin ---------------- */
+function adminShell(active, inner) {
+  const links = [["dashboard", "#/admin", "Dashboard"],
+                 ["problems", "#/admin/problems", "Problems"],
+                 ["new", "#/admin/problems/new", "＋ New problem"],
+                 ["import", "#/admin/import", "Import PDF"],
+                 ["users", "#/admin/users", "Users"]];
+  return `
+  <div class="section-head"><div><h1>Admin Studio</h1>
+    <p>Create problems, manage test cases, import from PDF, watch the arena.</p></div></div>
+  <nav class="admin-nav">${links.map(([key, href, label]) =>
+    `<a href="${href}" class="${key === active ? "active" : ""}">${label}</a>`).join("")}</nav>
+  ${inner}`;
+}
+function guardAdmin() {
+  if (!state.user) { requireLogin(location.hash); return false; }
+  if (state.user.role !== "admin") {
+    appEl.innerHTML = `<div class="form-error">Admin access required.
+      Log in with an admin account to open the studio.</div>
+      <a class="btn" href="#/problems">← Back to problems</a>`;
+    return false;
+  }
+  return true;
+}
+function submissionsTable(submissions, showUser = true) {
+  if (!submissions.length) return '<p class="empty-state">No submissions yet.</p>';
+  return `<table class="data"><thead><tr>${showUser ? "<th>User</th>" : ""}
+    <th>Problem</th><th>Verdict</th><th>Language</th><th>Tests</th>
+    <th>Runtime</th><th>When</th></tr></thead><tbody>
+    ${submissions.map(s => `<tr>
+      ${showUser ? `<td>${esc(s.username || "(API)")}</td>` : ""}
+      <td><a href="#/problem/${esc(s.problem_slug)}" style="color:var(--text);font-weight:650">${esc(s.problem_title)}</a></td>
+      <td class="${verdictClass(s.verdict)}">${esc(s.verdict)}</td>
+      <td>${esc(LANG_LABELS[s.language] || s.language)}</td>
+      <td>${s.passed}/${s.total}</td><td>${s.runtime_ms} ms</td>
+      <td style="color:var(--muted)">${fmtDate(s.created_at)}</td></tr>`).join("")}
+    </tbody></table>`;
+}
+
+async function viewAdminDashboard() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading dashboard…");
+  let s;
+  try { s = await api("/api/admin/stats"); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  appEl.innerHTML = adminShell("dashboard", `
+  <div class="stat-grid">
+    <div class="stat-card"><div class="num">${s.problems_total}</div>
+      <div class="label">Problems (${s.problems_published} published)</div></div>
+    <div class="stat-card"><div class="num">${s.test_cases_total}</div>
+      <div class="label">Test cases in the bank</div></div>
+    <div class="stat-card"><div class="num">${s.students_total}</div>
+      <div class="label">Registered students</div></div>
+    <div class="stat-card"><div class="num">${s.acceptance_rate === null ? "—" : s.acceptance_rate + "%"}</div>
+      <div class="label">Acceptance (${s.accepted_total}/${s.submissions_total} submissions)</div></div>
+  </div>
+  <div class="grid-2">
+    <section class="card"><h2 style="margin-bottom:14px">Verdict breakdown</h2>
+      ${s.by_verdict.length ? s.by_verdict.map(v => `
+        <div style="display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border-soft)">
+          <span class="${verdictClass(v.verdict)}">${esc(v.verdict)}</span>
+          <strong>${v.count}</strong></div>`).join("")
+      : '<p class="empty-state">No submissions yet.</p>'}
+      <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn btn-primary btn-sm" href="#/admin/problems/new">＋ Create problem</a>
+        <a class="btn btn-sm" href="#/admin/import">Import from PDF</a>
+      </div>
+    </section>
+    <section class="card"><h2 style="margin-bottom:14px">Recent submissions</h2>
+      ${submissionsTable(s.recent_submissions)}</section>
+  </div>`);
+}
+
+async function viewAdminProblems() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading problems…");
+  let problems = [];
+  try { ({ problems } = await api("/api/admin/problems")); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  appEl.innerHTML = adminShell("problems", `
+  <section class="card" style="padding:6px 10px">
+    <table class="data"><thead><tr><th>Title</th><th>Difficulty</th><th>Tests</th>
+      <th>Status</th><th>Acceptance</th><th style="text-align:right">Actions</th></tr></thead>
+    <tbody>${problems.map(p => `<tr>
+      <td><a href="#/problem/${esc(p.slug)}" style="color:var(--text);font-weight:650">${esc(p.title)}</a>
+          <div style="color:var(--faint);font-size:12.5px">${esc(p.slug)}</div></td>
+      <td>${badge(p.difficulty)}</td>
+      <td>${p.visible_test_count} visible · ${p.hidden_test_count} hidden</td>
+      <td>${p.is_published ? '<span class="badge badge-live">Published</span>'
+                            : '<span class="badge badge-draft">Draft</span>'}</td>
+      <td>${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"} (${p.submissions})</td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn btn-sm" data-publish="${p.id}" data-state="${p.is_published}">
+          ${p.is_published ? "Unpublish" : "Publish"}</button>
+        <a class="btn btn-sm" href="#/admin/problems/edit/${p.id}">Edit</a>
+        <button class="btn btn-sm btn-danger" data-delete="${p.id}"
+          data-title="${esc(p.title)}">Delete</button>
+      </td></tr>`).join("")}</tbody></table>
+    ${problems.length ? "" : '<p class="empty-state">No problems yet. Create one or import a PDF.</p>'}
+  </section>`);
+  $$("[data-publish]").forEach(btn => btn.onclick = async () => {
+    const publish = btn.dataset.state !== "true";
+    try {
+      await api(`/api/admin/problems/${btn.dataset.publish}/publish`,
+        { method: "POST", body: JSON.stringify({ is_published: publish }) });
+      toast(publish ? "Problem published — students can see it now."
+                    : "Problem moved to draft.");
+      viewAdminProblems();
+    } catch (e) { toast(e.message, true); }
+  });
+  $$("[data-delete]").forEach(btn => btn.onclick = async () => {
+    if (!confirm(`Delete "${btn.dataset.title}" and all its test cases and submissions?`)) return;
+    try {
+      await api(`/api/admin/problems/${btn.dataset.delete}`, { method: "DELETE" });
+      toast("Problem deleted.");
+      viewAdminProblems();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function viewAdminUsers() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading users…");
+  let users = [];
+  try { ({ users } = await api("/api/admin/users")); }
+  catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  appEl.innerHTML = adminShell("users", `
+  <section class="card" style="padding:6px 10px">
+    <table class="data"><thead><tr><th>User</th><th>Email</th><th>Role</th>
+      <th>Solved</th><th>Submissions</th><th>Joined</th></tr></thead>
+    <tbody>${users.map(u => `<tr>
+      <td><strong>${esc(u.display_name)}</strong> <span style="color:var(--faint)">@${esc(u.username)}</span></td>
+      <td>${esc(u.email)}</td>
+      <td>${u.role === "admin" ? '<span class="role-badge">Admin</span>' : "Student"}</td>
+      <td>${u.solved}</td><td>${u.submissions}</td>
+      <td style="color:var(--muted)">${fmtDate(u.created_at)}</td></tr>`).join("")}
+    </tbody></table></section>`);
+}
+
+/* ---------- admin problem editor (create / edit / import-fix) ---------- */
+function testCaseCard(tc, index) {
+  return `<div class="testcase-card" data-tc>
+    <div class="tc-head"><strong>Test case ${index + 1}</strong>
+      <span class="badge ${tc.is_visible ? "badge-visible" : "badge-hidden"}" data-tc-badge>
+        ${tc.is_visible ? "Visible to students" : "Hidden"}</span>
+      <label class="switch"><input type="checkbox" data-tc-visible
+        ${tc.is_visible ? "checked" : ""}> Visible</label>
+      <button type="button" class="btn btn-sm btn-danger" data-tc-remove>Remove</button>
+    </div>
+    <div class="grid-2">
+      <div class="field" style="margin:0"><label>Input (stdin)</label>
+        <textarea class="input" data-tc-input rows="3" spellcheck="false">${esc(tc.input)}</textarea></div>
+      <div class="field" style="margin:0"><label>Expected output</label>
+        <textarea class="input" data-tc-output rows="3" spellcheck="false">${esc(tc.output)}</textarea></div>
+    </div></div>`;
+}
+function exampleCard(ex, index) {
+  return `<div class="testcase-card" data-ex>
+    <div class="tc-head"><strong>Example ${index + 1}</strong>
+      <button type="button" class="btn btn-sm btn-danger" data-ex-remove>Remove</button></div>
+    <div class="grid-2">
+      <div class="field"><label>Input</label>
+        <textarea class="input" data-ex-input rows="2" spellcheck="false">${esc(ex.input)}</textarea></div>
+      <div class="field"><label>Output</label>
+        <textarea class="input" data-ex-output rows="2" spellcheck="false">${esc(ex.output)}</textarea></div>
+    </div>
+    <div class="field" style="margin:0"><label>Explanation (optional)</label>
+      <input class="input" data-ex-explanation value="${esc(ex.explanation || "")}"></div>
+  </div>`;
+}
+function wireDynamicCards(root) {
+  const refresh = () => {
+    $$("[data-tc]", root).forEach((card, i) => {
+      card.querySelector(".tc-head strong").textContent = `Test case ${i + 1}`;
+      const visible = card.querySelector("[data-tc-visible]").checked;
+      const badgeEl = card.querySelector("[data-tc-badge]");
+      badgeEl.className = "badge " + (visible ? "badge-visible" : "badge-hidden");
+      badgeEl.textContent = visible ? "Visible to students" : "Hidden";
+    });
+    $$("[data-ex]", root).forEach((card, i) =>
+      card.querySelector(".tc-head strong").textContent = `Example ${i + 1}`);
+  };
+  root.addEventListener("click", ev => {
+    const tcRemove = ev.target.closest("[data-tc-remove]");
+    const exRemove = ev.target.closest("[data-ex-remove]");
+    if (tcRemove) { tcRemove.closest("[data-tc]").remove(); refresh(); }
+    if (exRemove) { exRemove.closest("[data-ex]").remove(); refresh(); }
+  });
+  root.addEventListener("change", ev => {
+    if (ev.target.matches("[data-tc-visible]")) refresh();
+  });
+  refresh();
+  return refresh;
+}
+function collectProblemForm(root) {
+  const val = sel => root.querySelector(sel)?.value.trim() ?? "";
+  return {
+    title: val("[name=title]"),
+    slug: val("[name=slug]"),
+    difficulty: val("[name=difficulty]"),
+    tags: val("[name=tags]").split(",").map(t => t.trim()).filter(Boolean),
+    statement: val("[name=statement]"),
+    input_format: val("[name=input_format]"),
+    output_format: val("[name=output_format]"),
+    constraints: val("[name=constraints]").split("\n").map(c => c.trim()).filter(Boolean),
+    time_limit_ms: parseInt(val("[name=time_limit_ms]") || "2000", 10),
+    is_published: root.querySelector("[name=is_published]")?.checked ?? true,
+    examples: $$("[data-ex]", root).map(card => ({
+      input: card.querySelector("[data-ex-input]").value,
+      output: card.querySelector("[data-ex-output]").value,
+      explanation: card.querySelector("[data-ex-explanation]").value.trim(),
+    })),
+    starter_code: Object.fromEntries(Object.keys(LANG_LABELS).map(lang =>
+      [lang, root.querySelector(`[name=starter_${lang}]`)?.value ?? ""])),
+    test_cases: $$("[data-tc]", root).map(card => ({
+      input: card.querySelector("[data-tc-input]").value,
+      output: card.querySelector("[data-tc-output]").value,
+      is_visible: card.querySelector("[data-tc-visible]").checked,
+    })),
+  };
+}
+function problemFormHtml(p) {
+  const tests = p.test_cases?.length ? p.test_cases
+    : [...(p.visible_tests || []).map(t => ({ ...t, is_visible: true })),
+       ...(p.hidden_tests || []).map(t => ({ ...t, is_visible: false }))];
+  const starter = p.starter_code || {};
+  return `
+  <form data-problem-form>
+    <div class="grid-2">
+      <div class="field"><label>Title *</label>
+        <input class="input" name="title" required value="${esc(p.title || "")}"
+               placeholder="e.g. Sum of Two Numbers"></div>
+      <div class="field"><label>Slug * <span class="hint">(URL id, lowercase-hyphens)</span></label>
+        <input class="input" name="slug" required value="${esc(p.slug || "")}"
+               placeholder="sum-of-two"></div>
+    </div>
+    <div class="grid-3">
+      <div class="field"><label>Difficulty</label>
+        <select class="input" name="difficulty">
+          ${["Easy", "Medium", "Hard"].map(d =>
+            `<option ${p.difficulty === d ? "selected" : ""}>${d}</option>`).join("")}
+        </select></div>
+      <div class="field"><label>Tags <span class="hint">(comma separated)</span></label>
+        <input class="input" name="tags" value="${esc((p.tags || []).join(", "))}"
+               placeholder="Arrays, DP"></div>
+      <div class="field"><label>Time limit per test (ms)</label>
+        <input class="input" name="time_limit_ms" type="number" min="250" max="10000"
+               step="250" value="${p.time_limit_ms || 2000}"></div>
+    </div>
+    <div class="field"><label>Statement * <span class="hint">(supports **bold**, \`code\`, - lists)</span></label>
+      <textarea class="input prose" name="statement" rows="6" required
+        placeholder="Describe the problem clearly…">${esc(p.statement || "")}</textarea></div>
+    <div class="grid-2">
+      <div class="field"><label>Input format</label>
+        <textarea class="input prose" name="input_format" rows="3">${esc(p.input_format || "")}</textarea></div>
+      <div class="field"><label>Output format</label>
+        <textarea class="input prose" name="output_format" rows="3">${esc(p.output_format || "")}</textarea></div>
+    </div>
+    <div class="field"><label>Constraints <span class="hint">(one per line)</span></label>
+      <textarea class="input" name="constraints" rows="3"
+        placeholder="1 &lt;= n &lt;= 100000">${esc((p.constraints || []).join("\n"))}</textarea></div>
+
+    <h3 style="margin:22px 0 12px">Examples <span style="color:var(--faint);font-weight:600;font-size:13px">(shown in the statement)</span></h3>
+    <div data-examples>${(p.examples || []).map(exampleCard).join("")}</div>
+    <button type="button" class="btn btn-sm" data-add-example>＋ Add example</button>
+
+    <h3 style="margin:26px 0 6px">Test cases *</h3>
+    <p style="color:var(--muted);margin:0 0 14px">Visible tests are shown to students
+       and used by <strong>Run</strong>. Hidden tests only judge <strong>Submit</strong>
+       and never leave the server. Aim for 4–5+ tests with a mix of both.</p>
+    <div data-testcases>${tests.map(testCaseCard).join("")}</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm" data-add-visible>＋ Add visible test</button>
+      <button type="button" class="btn btn-sm" data-add-hidden>＋ Add hidden test</button>
+    </div>
+
+    <h3 style="margin:26px 0 12px">Starter code <span style="color:var(--faint);font-weight:600;font-size:13px">(blank = platform default)</span></h3>
+    <div class="grid-2">
+      ${Object.keys(LANG_LABELS).map(lang => `
+      <div class="field"><label>${LANG_LABELS[lang]}</label>
+        <textarea class="input" name="starter_${lang}" rows="5" spellcheck="false"
+          placeholder="Default starter will be used">${esc(starter[lang] || "")}</textarea></div>`).join("")}
+    </div>
+    <label class="switch" style="margin:8px 0 4px">
+      <input type="checkbox" name="is_published" ${p.is_published === false ? "" : "checked"}>
+      Published <span style="color:var(--faint);font-weight:500">(students can see and solve it)</span>
+    </label>
+  </form>`;
+}
+function wireProblemForm(root) {
+  const refresh = wireDynamicCards(root);
+  root.querySelector("[data-add-example]").onclick = () => {
+    root.querySelector("[data-examples]").insertAdjacentHTML("beforeend",
+      exampleCard({ input: "", output: "", explanation: "" },
+                  $$("[data-ex]", root).length));
+    refresh();
+  };
+  const addTest = visible => () => {
+    root.querySelector("[data-testcases]").insertAdjacentHTML("beforeend",
+      testCaseCard({ input: "", output: "", is_visible: visible },
+                   $$("[data-tc]", root).length));
+    refresh();
+  };
+  root.querySelector("[data-add-visible]").onclick = addTest(true);
+  root.querySelector("[data-add-hidden]").onclick = addTest(false);
+  const titleInput = root.querySelector("[name=title]");
+  const slugInput = root.querySelector("[name=slug]");
+  titleInput?.addEventListener("input", () => {
+    if (!slugInput.dataset.touched) {
+      slugInput.value = titleInput.value.toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    }
+  });
+  slugInput?.addEventListener("input", () => slugInput.dataset.touched = "1");
+}
+
+async function viewAdminProblemForm(problemId) {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  const isNew = !problemId;
+  let problem = {
+    title: "", slug: "", difficulty: "Easy", tags: [], statement: "",
+    input_format: "", output_format: "", constraints: [],
+    examples: [{ input: "", output: "", explanation: "" }],
+    starter_code: {}, time_limit_ms: 2000, is_published: true,
+    test_cases: [
+      { input: "", output: "", is_visible: true },
+      { input: "", output: "", is_visible: true },
+      { input: "", output: "", is_visible: false },
+      { input: "", output: "", is_visible: false },
+      { input: "", output: "", is_visible: false },
+    ],
+  };
+  if (!isNew) {
+    loading("Loading problem…");
+    try { ({ problem } = await api(`/api/admin/problems/${problemId}`)); }
+    catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
+  }
+  appEl.innerHTML = adminShell(isNew ? "new" : "problems", `
+  <section class="card">
+    <h2 style="margin-bottom:4px">${isNew ? "Create a problem" : "Edit: " + esc(problem.title)}</h2>
+    <p style="color:var(--muted);margin:0 0 20px">Students see the statement, examples
+       and visible tests. Hidden tests judge submissions silently.</p>
+    <div id="formError"></div>
+    ${problemFormHtml(problem)}
+    <div style="display:flex;gap:11px;margin-top:22px;flex-wrap:wrap">
+      <button class="btn btn-primary" id="saveProblem">
+        ${isNew ? "Create problem" : "Save changes"}</button>
+      <a class="btn" href="#/admin/problems">Cancel</a>
+    </div>
+  </section>`);
+  wireProblemForm(appEl);
+  $("#saveProblem").onclick = async () => {
+    const payload = collectProblemForm(appEl);
+    const btn = $("#saveProblem");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Saving…';
+    try {
+      const { problem: saved } = await api(
+        isNew ? "/api/admin/problems" : `/api/admin/problems/${problemId}`,
+        { method: isNew ? "POST" : "PUT", body: JSON.stringify(payload) });
+      toast(`"${saved.title}" ${isNew ? "created" : "updated"} — ` +
+            `${saved.test_count} test cases (${saved.visible_test_count} visible, ` +
+            `${saved.hidden_test_count} hidden).`);
+      location.hash = "#/admin/problems";
+    } catch (e) {
+      $("#formError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      btn.disabled = false;
+      btn.textContent = isNew ? "Create problem" : "Save changes";
+    }
+  };
+}
+
+/* ---------- admin PDF import ---------- */
+async function viewAdminImport() {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading import studio…");
+  let template = "";
+  try { ({ template } = await api("/api/admin/import/template")); }
+  catch (e) { toast(e.message, true); }
+  appEl.innerHTML = adminShell("import", `
+  <div class="grid-2" style="align-items:start">
+    <section class="card">
+      <h2 style="margin-bottom:6px">Import problems from PDF</h2>
+      <p style="color:var(--muted);margin:0 0 18px">Upload a PDF in the CodeArena
+        template format — many problems in one file, each test case marked
+        <strong>Visibility: visible</strong> or <strong>hidden</strong>.
+        You will review and fix everything in a preview before anything is created.</p>
+      <div class="dropzone" id="dropzone" tabindex="0" role="button"
+           aria-label="Upload PDF">
+        <span class="dz-icon">PDF</span>
+        <strong>Drop your PDF here</strong> or click to choose<br>
+        <span style="color:var(--faint);font-size:13px">Text-based PDF · max 10 MB · admin only</span>
+        <input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden>
+      </div>
+      <div id="importStatus" style="margin-top:16px"></div>
+      <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap">
+        <a class="btn btn-primary btn-sm" href="/api/admin/import/template.pdf">
+          Download sample template PDF</a>
+        <span style="color:var(--muted);font-size:13.5px;align-self:center">
+          Demo: download it, upload it back, watch 2 problems appear.</span>
+      </div>
+    </section>
+    <section class="card">
+      <h2 style="margin-bottom:6px">Template format</h2>
+      <p style="color:var(--muted);margin:0 0 14px">Markers are case-insensitive.
+        Repeat the block for every problem.</p>
+      <pre class="template-pre">${esc(template)}</pre>
+    </section>
+  </div>
+  <div id="importPreview" style="margin-top:22px"></div>`);
+
+  const dropzone = $("#dropzone");
+  const fileInput = $("#pdfFile");
+  dropzone.onclick = () => fileInput.click();
+  dropzone.onkeydown = e => { if (e.key === "Enter") fileInput.click(); };
+  ["dragover", "dragenter"].forEach(ev => dropzone.addEventListener(ev, e => {
+    e.preventDefault(); dropzone.classList.add("drag");
+  }));
+  ["dragleave", "drop"].forEach(ev => dropzone.addEventListener(ev, e => {
+    e.preventDefault(); dropzone.classList.remove("drag");
+  }));
+  dropzone.addEventListener("drop", e => {
+    const file = e.dataTransfer.files[0];
+    if (file) uploadPdf(file);
+  });
+  fileInput.onchange = () => { if (fileInput.files[0]) uploadPdf(fileInput.files[0]); };
+
+  async function uploadPdf(file) {
+    const status = $("#importStatus");
+    status.innerHTML = `<p style="color:var(--muted)"><span class="spinner"></span>
+      Parsing <strong>${esc(file.name)}</strong>…</p>`;
+    $("#importPreview").innerHTML = "";
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await fetch("/api/admin/import/pdf", {
+        method: "POST", body: form, credentials: "same-origin" });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.detail || `Upload failed (${res.status})`);
+      status.innerHTML = "";
+      renderImportPreview(body);
+    } catch (e) {
+      status.innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderImportPreview(result) {
+    const box = $("#importPreview");
+    const problems = result.problems || [];
+    if (!problems.length) {
+      box.innerHTML = `<div class="form-error">${esc((result.errors || []).join(" ")
+        || "No problems could be parsed from that PDF.")}</div>`;
+      return;
+    }
+    box.innerHTML = `
+    <section class="card">
+      <h2 style="margin-bottom:6px">Preview — review before importing</h2>
+      <p style="color:var(--muted);margin:0 0 16px">
+        Parsed <strong>${problems.length}</strong> problem(s) from
+        <strong>${esc(result.filename || "PDF")}</strong>.
+        Edit anything below, then confirm. Nothing exists in the arena yet.</p>
+      ${(result.warnings || []).map(w =>
+        `<div class="warning-box">⚠ ${esc(w)}</div>`).join("")}
+      <div id="previewProblems">
+      ${problems.map((p, i) => `
+        <div class="import-problem ${p._errors?.length ? "has-errors" : ""}" data-import-problem>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+            <strong style="font-size:16px">${i + 1}. ${esc(p.title || "(untitled)")}</strong>
+            ${badge(p.difficulty)}
+            <span class="badge badge-visible">Visible · ${p.test_cases.filter(t => t.is_visible).length} visible</span>
+            <span class="badge badge-hidden">Hidden · ${p.test_cases.filter(t => !t.is_visible).length} hidden</span>
+            <label class="switch" style="margin-left:auto">
+              <input type="checkbox" data-import-include checked> Include</label>
+          </div>
+          ${p._errors?.length
+            ? `<ul class="error-list">${p._errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>`
+            : '<p style="color:var(--accent);font-weight:650;margin:4px 0">✓ Parsed cleanly</p>'}
+          <details ${p._errors?.length ? "open" : ""}>
+            <summary style="cursor:pointer;font-weight:700;color:var(--muted);padding:8px 0">
+              Review / edit this problem</summary>
+            ${problemFormHtml({ ...p, is_published: false })}
+          </details>
+        </div>`).join("")}
+      </div>
+      <div id="confirmError"></div>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:18px">
+        <label class="switch"><input type="checkbox" id="importPublish">
+          Publish immediately <span style="color:var(--faint);font-weight:500">
+          (unchecked = save as drafts)</span></label>
+        <button class="btn btn-primary" id="confirmImport" style="margin-left:auto">
+          Confirm import</button>
+      </div>
+    </section>`;
+    $$("[data-import-problem]", box).forEach(card => wireProblemForm(card));
+    $("#confirmImport").onclick = async () => {
+      const selected = $$("[data-import-problem]", box)
+        .filter(card => card.querySelector("[data-import-include]").checked)
+        .map(card => collectProblemForm(card));
+      if (!selected.length) { toast("Select at least one problem.", true); return; }
+      const btn = $("#confirmImport");
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Importing…';
+      try {
+        const res = await api("/api/admin/import/confirm", {
+          method: "POST",
+          body: JSON.stringify({ problems: selected,
+                                 publish: $("#importPublish").checked }) });
+        toast(`Imported ${res.created_count} problem(s)` +
+              (res.skipped_count ? `, skipped ${res.skipped_count} (slug exists)` : "") + ".");
+        location.hash = "#/admin/problems";
+      } catch (e) {
+        $("#confirmError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+        btn.disabled = false;
+        btn.textContent = "Confirm import";
+      }
+    };
+    box.scrollIntoView({ behavior: "smooth" });
+  }
+}
+
+/* ---------------- router ---------------- */
+function setActiveNav() {
+  const hash = location.hash || "#/";
+  const key = hash.startsWith("#/admin") ? "admin"
+    : hash.startsWith("#/problems") || hash.startsWith("#/problem/") ? "problems"
+    : hash.startsWith("#/leaderboard") ? "leaderboard" : "home";
+  $$("#mainNav a").forEach(a => a.classList.toggle("active", a.dataset.nav === key));
+}
+async function route() {
+  setActiveNav();
+  const hash = (location.hash || "#/").split("?")[0];
+  const problemMatch = hash.match(/^#\/problem\/(.+)$/);
+  const editMatch = hash.match(/^#\/admin\/problems\/edit\/(\d+)$/);
+  try {
+    if (hash === "#/" || hash === "#") await viewHome();
+    else if (hash === "#/problems") await viewProblems();
+    else if (problemMatch) await viewProblem(decodeURIComponent(problemMatch[1]));
+    else if (hash === "#/login") viewAuth("login");
+    else if (hash === "#/register") viewAuth("register");
+    else if (hash === "#/profile") await viewProfile();
+    else if (hash === "#/leaderboard") await viewLeaderboard();
+    else if (hash === "#/admin") await viewAdminDashboard();
+    else if (hash === "#/admin/problems") await viewAdminProblems();
+    else if (hash === "#/admin/problems/new") await viewAdminProblemForm(null);
+    else if (editMatch) await viewAdminProblemForm(editMatch[1]);
+    else if (hash === "#/admin/import") await viewAdminImport();
+    else if (hash === "#/admin/users") await viewAdminUsers();
+    else {
+      appEl.innerHTML = `<div class="empty-state"><h1>404</h1>
+        <p>That page is not in the arena.</p>
+        <a class="btn btn-primary" href="#/">Go home</a></div>`;
+    }
+  } catch (e) {
+    appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+  }
+  window.scrollTo({ top: 0 });
+}
+window.addEventListener("hashchange", route);
+refreshSession().then(route);

@@ -1,0 +1,324 @@
+# Compiler (CodeArena) — Professional Online Judge Platform
+
+A full LeetCode-style coding platform built end to end: paste code in any
+of five languages and CodeArena **auto-detects the language**, runs it
+**live in a real terminal** (output streams as the program prints), reports
+**proper errors with the exact line highlighted**, and judges it on visible
++ hidden tests. Plus an **Admin Studio** for problems/test cases, **PDF
+bulk import** with review-before-publish, profiles, streaks, a leaderboard,
+and a server-to-server judge API so the platform can be integrated into
+**MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
+
+**Stack:** Python 3.12 · FastAPI · SQLite · vanilla JS SPA · Monaco editor +
+xterm.js (both vendored locally — the workspace works fully offline, no CDN
+dependency) · Server-Sent Events streaming · pypdf + reportlab for PDF
+import. No frontend build step.
+
+<!-- Screenshots: add docs/screenshots/home.png, workspace.png, admin.png,
+     import-preview.png before publishing. -->
+
+## Quick start
+
+```bash
+cd personal-compiler
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m app.seed            # creates codearena.db + demo accounts + 10 problems
+uvicorn app.main:app --reload --port 8000
+# open http://127.0.0.1:8000
+```
+
+The server also auto-seeds on startup, so `uvicorn` alone is enough for a
+first run. `python -m app.seed --reset` wipes and reseeds the database.
+
+### Demo accounts (local only — change before any real deployment)
+
+| Role    | Email                    | Password     |
+|---------|--------------------------|--------------|
+| Admin   | `admin@codearena.local`  | `Admin@123`  |
+| Student | `student@codearena.local`| `Student@123`|
+
+> ⚠️ **Public deployment:** never keep the demo passwords above. Set
+> `CODEARENA_ADMIN_PASSWORD` and `CODEARENA_STUDENT_PASSWORD` in the
+> environment (seeding rotates the stored hashes to match), and set a
+> private `CODEARENA_API_KEY`. The included `render.yaml` generates all
+> three automatically — read the generated values in the Render dashboard.
+
+## What students get
+
+- **Problem bank** with search, difficulty and tag filters, solved/attempted
+  status, acceptance rate and submission counts.
+- **Auto language detection**: paste Python, JavaScript, Java, C++ or C —
+  the editor shows `Detected: Python 3 · 99%`, syntax highlighting switches
+  automatically, and the backend re-detects on run (source of truth).
+  Manual override always available; ambiguous snippets ask you to pick.
+- **Workspace**: resizable split panes — statement | Monaco editor |
+  bottom panel with **Test Cases / Terminal / Result / Submissions** tabs.
+  Editor settings (font size, tab size, dark/light), fullscreen, reset,
+  format, practice timer, autosaved drafts per problem/language,
+  `Ctrl+Enter` run, `Ctrl+Shift+Enter` submit.
+- **Live terminal** (xterm.js): compile steps (`$ g++ -O2 -std=c++17 …`),
+  output streamed line-by-line over SSE while the program runs, type stdin
+  directly into the terminal during a custom run, **Stop** button kills the
+  process, exit code + runtime shown at the end.
+- **Proper errors**: compile/runtime errors parsed into type, message and
+  line number (Python traceback, JS stack, gcc/g++, Java), friendly summary
+  card, click to jump to the highlighted line in the editor — raw output
+  stays in the terminal.
+- **Test-case panel**: every visible test with input/expected, live
+  pending → running → passed/failed status per test, expected-vs-actual
+  diff on failure, add your own custom tests. Hidden tests appear as
+  locked cards with pass/fail ticks on submit; their data never leaves the
+  server.
+- **Run** judges visible + custom tests. **Submit** judges visible +
+  hidden; hidden inputs/outputs are redacted in every response and stream.
+- **Profile**: solved by difficulty, acceptance rate, day streak, recent
+  submissions. **Leaderboard** ranked by distinct problems solved.
+- Languages: **Python 3, JavaScript (Node), C++17, C11, Java** — toolchain
+  auto-detection disables any language whose compiler is missing, with a
+  clear "Language Unavailable" verdict instead of a crash.
+- Verdicts: `Accepted`, `Wrong Answer`, `Runtime Error`, `Compile Error`,
+  `Time Limit Exceeded`, `Language Unavailable`, with passed/total and
+  runtime in milliseconds.
+
+## What admins get (Admin Studio)
+
+- **Dashboard**: problems, test cases, students, submissions, acceptance
+  rate, verdict breakdown, recent submissions.
+- **Problem editor**: title, slug, difficulty, tags, statement
+  (markdown-ish), input/output format, constraints, examples, per-language
+  starter code, per-problem time limit, publish/draft toggle — and a
+  dynamic test-case builder: add/remove rows, each with input, expected
+  output and a **Visible/Hidden** toggle. Aim for 4–5+ tests per problem.
+- **PDF import**: upload a templated PDF containing many problems and all
+  their test cases (each marked `Visibility: visible|hidden`), review the
+  parsed preview, edit/fix anything, then confirm as drafts or published.
+  Nothing is ever blindly published. A ready-to-import sample is at
+  [`docs/codearena-import-template.pdf`](docs/codearena-import-template.pdf)
+  and downloadable from the Import page.
+- **Users** list with solved/submission counts.
+
+### PDF template format
+
+```text
+=== PROBLEM ===
+Title: Multiply Two Numbers
+Slug: multiply-two-numbers
+Difficulty: Easy
+Tags: Math, Basics
+Time Limit (ms): 2000
+Statement:
+Read two integers and print their product.
+Input Format:
+A single line containing two space-separated integers a and b.
+Output Format:
+Print a * b as a single integer.
+Constraints:
+- -10^6 <= a, b <= 10^6
+Example:
+Input:
+4 5
+Output:
+20
+Explanation:
+4 * 5 = 20.
+Test Case:
+Visibility: visible
+Input:
+4 5
+Output:
+20
+Test Case:
+Visibility: hidden
+Input:
+1000000 1000000
+Output:
+1000000000000
+=== END PROBLEM ===
+```
+
+Repeat the block for every problem. Markers are case-insensitive, `Slug`
+is optional (auto-generated from the title), and parse problems are
+reported per problem in the preview with clear error messages. PDFs are
+capped at 10 MB, admin-only, and treated as plain text data — nothing in a
+PDF is ever executed. Scanned/image PDFs are rejected with an explanation.
+
+## Architecture
+
+```text
+Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
+   │  session cookie (HttpOnly)            MyLAT (PHP 8.2 + MySQL)
+   ▼                                            │  X-API-Key, server-to-server
+┌───────────────────────────────────────────────────────────────┐
+│ FastAPI app (app/main.py)                                     │
+│  auth · problems · judge endpoints · admin · PDF import       │
+│  ┌─────────────┐  ┌──────────────┐  ┌───────────────────────┐ │
+│  │ app/auth.py │  │ app/judge.py │  │ app/pdf_import.py     │ │
+│  │ PBKDF2 +    │  │ subprocess   │  │ pypdf parse +         │ │
+│  │ sessions    │  │ execution    │  │ reportlab template    │ │
+│  └─────────────┘  └──────────────┘  └───────────────────────┘ │
+│  app/db.py — SQLite (users, sessions, problems, test_cases,   │
+│              submissions)                                     │
+└───────────────────────────────────────────────────────────────┘
+```
+
+| Module | Responsibility |
+|---|---|
+| `app/main.py` | REST API, auth guards, admin CRUD, PDF import endpoints, UI serving |
+| `app/judge.py` | Execution engine: compile/run, timeouts, output caps, verdicts, hidden-test redaction |
+| `app/detect.py` | Heuristic language detector (weighted syntax signals, confidence, ambiguous handling) |
+| `app/errors.py` | Structured error parsers: Python, JavaScript, gcc/g++, Java |
+| `app/streaming.py` | Live executions: async subprocess streaming over SSE, interactive stdin, stop/kill, per-user concurrency + rate limits |
+| `app/db.py` | SQLite schema + serialization (hidden tests only serialized for admins/judge) |
+| `app/auth.py` | PBKDF2-HMAC-SHA256 password hashing, hashed opaque session tokens |
+| `app/pdf_import.py` | Template parser, error reporting, sample PDF generation |
+| `app/seed.py` | Idempotent seeding: demo accounts + 10 original problems |
+| `app/problems.py` | Seed problem bank (original statements, stdin→stdout contract) |
+| `app/static/` | SPA frontend (no build step) |
+| `mylat-integration/` | PHP 8.2 client, MySQL schema, integration guide |
+
+### Database schema
+
+- `users(id, username, email, display_name, password_hash, role, created_at)`
+- `sessions(token_hash, user_id, created_at, expires_at)`
+- `problems(id, slug, title, statement, input_format, output_format,
+  constraints_json, examples_json, difficulty, tags_json, starter_code_json,
+  time_limit_ms, is_published, created_by, created_at, updated_at)`
+- `test_cases(id, problem_id, input, expected_output, is_visible, sort_order)`
+- `submissions(id, user_id, problem_id, language, code, verdict, passed,
+  total, runtime_ms, source, created_at)` — `source` is `web` or `api`
+  (MyLAT), so exam submissions are distinguishable from practice.
+
+### Auth and roles
+
+- Register/login/logout with an HttpOnly, SameSite=Lax session cookie
+  (7 days). Passwords: PBKDF2-HMAC-SHA256, 240k iterations, per-user salt.
+  Only SHA-256 hashes of session tokens are stored.
+- Roles: `student` and `admin`. Admin APIs always require an admin session.
+- Judge endpoints (`/api/run`, `/api/submit`, `/api/custom`) accept either a
+  logged-in session **or** a valid `X-API-Key` (MyLAT server-to-server).
+  An API key is **not** an admin credential.
+
+## Judge design and security model
+
+- Every submission compiles/runs in a fresh temp directory via `subprocess`
+  (never `shell=True`), with a hard per-test wall-clock timeout (per-problem
+  `time_limit_ms`, default 2000 ms), a 64 KB output cap and a 100 KB code cap.
+- Hidden-test redaction is enforced in the judge itself: input/expected/
+  actual are only included for the first `reveal_count` (visible) tests.
+- **Honest limitation:** subprocess isolation is suitable for local use, a
+  classroom, or a single-tenant judge service. It is **not** a production
+  sandbox for arbitrary public code execution. For public deployment, run
+  the judge in a container with CPU/memory/network limits and a read-only
+  filesystem, or delegate execution to Judge0 — the API surface stays the
+  same. The judge must always run as a separate service from any app that
+  holds user data (that is exactly why MyLAT calls it over HTTP).
+
+## MyLAT integration
+
+See [`mylat-integration/INTEGRATION.md`](mylat-integration/INTEGRATION.md):
+dependency-free PHP 8.2 `JudgeClient`, a `coding_submissions` MySQL schema,
+an example exam page, and deployment notes (judge on a VPS/Docker, MyLAT
+stays where it is). Set `CODEARENA_API_KEY` on the judge and pass the same
+key from PHP. `/embed` serves the UI for iframe embedding.
+
+## Configuration
+
+Copy `.env.example` and export what you need:
+
+| Variable | Purpose |
+|---|---|
+| `CODEARENA_API_KEY` | Enables X-API-Key judge access for MyLAT |
+| `CODEARENA_DB_PATH` | SQLite file location (default `./codearena.db`) |
+| `CODEARENA_TIME_LIMIT` | Default per-test limit in seconds (default 2) |
+| `CODEARENA_MAX_CONCURRENT` | Max simultaneous executions per user (default 2) |
+| `CODEARENA_RATE_LIMIT` | Max execution starts per user per minute (default 30) |
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests/ -q
+```
+
+**58 tests** cover judge verdicts in Python/JavaScript/C++/C, hidden-test
+redaction, auth flows, role enforcement, admin problem CRUD with
+publish/unpublish, submission persistence, profile/leaderboard stats, the
+full PDF import path (template generation → parse → preview → confirm →
+student solves with hidden tests enforced), **language detection for all
+5 languages + ambiguous snippets, structured error parsing per language,
+and the streaming execution API** (chunked output events, compile steps,
+interactive stdin, stop-kills-infinite-loop, ownership, concurrency limit).
+
+### Streaming / detection API
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/detect` | `{code}` → detected language, confidence, per-language scores, signals |
+| `POST /api/executions` | Start a live execution (`mode: custom|tests|submit`, `language: "auto"` allowed) |
+| `GET /api/executions/{id}/events` | SSE stream: `command`, `stdout`, `stderr`, `test_start`, `test_result`, `compile_error`, `runtime_error`, `exit` |
+| `POST /api/executions/{id}/stdin` | Type stdin into a running custom execution |
+| `POST /api/executions/{id}/stop` | Kill a running execution |
+| `GET /api/health` | Status, version, features, limits, toolchain versions per language |
+
+`/api/run`, `/api/submit`, `/api/custom` also accept `language: "auto"` and
+return the detection result alongside structured `errors`.
+
+## Roadmap
+
+- Containerised execution (Docker/Judge0) with memory limits
+- Contests with timed windows and live standings
+- Discussion/editorials per problem, hints ladder
+- PostgreSQL option + horizontal judge workers with a queue
+- Plagiarism similarity checks across submissions
+
+## 2-minute demo script
+
+1. **Home** — "Paste code in any of five languages; it detects, runs live,
+   and judges." Log in as the demo student.
+2. **Sum of Two Numbers** — paste a C++ solution without touching the
+   language selector: pill flips to `Detected: C++17 · 99%`, highlighting
+   switches. Hit **Run**: test cards animate pending → running → passed,
+   terminal shows `$ g++ -O2 -std=c++17 …` then per-test results.
+3. **Break it** — introduce a compile error, Run: error card shows type +
+   line, click it and the editor jumps to the highlighted line.
+4. **Live terminal** — Custom run a program that prints with delays and
+   asks for input; output streams line-by-line, type the answer into the
+   terminal, then run an infinite loop and hit **Stop**.
+5. **Submit** — Accepted 5/5, hidden tests shown as locked ticks.
+6. **Admin Studio** — dashboard, create a problem with visible/hidden
+   tests, then PDF import: upload the sample template, review the preview,
+   confirm. Close with the MyLAT judge-API story.
+
+## Resume bullets
+
+- Built **CodeArena**, a full online judge platform (Python/FastAPI +
+  SQLite + Monaco/xterm SPA): **auto language detection** across 5
+  languages, **live streaming terminal** over SSE with interactive stdin
+  and process stop, **structured error reporting** with editor line
+  markers, visible/hidden test judging with per-test live status, auth
+  with roles, profiles, streaks and a leaderboard.
+- Designed an **Admin Studio** with a dynamic test-case builder and
+  **PDF bulk import** (templated parsing with visibility markers,
+  review-before-publish preview, draft/publish control).
+- Architected the judge as an isolated microservice (subprocess execution,
+  hard timeouts, output caps, hidden-test redaction, API-key auth) and
+  shipped a dependency-free **PHP client + MySQL schema** to integrate it
+  into a PHP assessment platform (MyLAT) without executing candidate code
+  in the web process.
+
+## Deploy (Docker / Render)
+
+```bash
+docker build -t compiler .
+docker run -p 8000:8000 -e CODEARENA_ADMIN_PASSWORD='<strong-password>' compiler
+# open http://127.0.0.1:8000  (health: /api/health)
+```
+
+On **Render**: Dashboard → New → Blueprint → select this repo. The
+included `render.yaml` creates a free Docker web service with health check
+`/api/health` and auto-generated admin/student/API-key secrets (visible in
+Render → Environment). The app binds `0.0.0.0:$PORT`. Free-tier disk is
+ephemeral: SQLite reseeds on restart, so data does not persist across
+deploys — use a persistent disk or PostgreSQL for production data.
