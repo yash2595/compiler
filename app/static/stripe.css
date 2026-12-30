@@ -345,3 +345,114 @@ input,select,textarea,.code-input,.battle-code-input,.input{
   background:linear-gradient(165deg,rgba(255,255,255,.78),rgba(255,255,255,.56))!important;
   -webkit-backdrop-filter:blur(14px) saturate(155%);
   backdrop-filter:blur(14px) saturate(155%)}
+
+/* ==========================================================================
+   v10.2 — SYNTAX PALETTE: rang compiler ki duniya se.
+   Stripe layout + frosted glass + classy quality WAHI, coral/pink out.
+   Gradient = syntax highlighting ka flow: deep ink navy → electric blue
+   → cyan → violet. Accent electric blue, highlight cyan, secondary violet,
+   amber sirf chhota warning/streak point.
+   ========================================================================== */
+:root{
+  --violet:#7c3aed; --violet-deep:#5b21b6; --blue:#1d6ff2; --cyan:#06b6d4;
+  --coral:#f59e0b; --pink:#8b5cf6; --paper:#f4f7fb;
+}
+html[data-theme]{
+  --bg:#f4f7fb; --accent:#1d6ff2; --accent-2:#06b6d4;
+  --success:#0891b2; --warn:#d97706;
+}
+body{background:#f4f7fb}
+::selection{background:rgba(29,111,242,.22)}
+body::after{background:linear-gradient(180deg,#fbfdff 0%,#f4f7fb 46%,#eaf1f9 100%)}
+
+/* gradient band — syntax flow: ink → electric blue → cyan → violet */
+body::before{
+  background:
+    radial-gradient(42% 62% at 6% 30%,rgba(11,42,91,.92),transparent 68%),
+    radial-gradient(38% 58% at 30% 18%,rgba(29,111,242,.85),transparent 68%),
+    radial-gradient(44% 66% at 56% 26%,rgba(6,182,212,.78),transparent 70%),
+    radial-gradient(40% 60% at 82% 16%,rgba(124,58,237,.82),transparent 68%),
+    radial-gradient(34% 52% at 98% 34%,rgba(139,92,246,.62),transparent 68%),
+    linear-gradient(100deg,#0b2a5b 0%,#1d6ff2 30%,#06b6d4 55%,#5b8cff 76%,#7c3aed 100%);
+  filter:saturate(1.02);
+}
+/* glass ke peeche blue-cyan-violet blobs */
+.caustics{background:
+  radial-gradient(30% 22% at 14% 34%,rgba(29,111,242,.30),transparent 70%),
+  radial-gradient(28% 20% at 86% 30%,rgba(6,182,212,.30),transparent 70%),
+  radial-gradient(34% 24% at 50% 78%,rgba(124,58,237,.24),transparent 72%),
+  radial-gradient(26% 18% at 8% 88%,rgba(56,189,248,.24),transparent 70%),
+  radial-gradient(28% 20% at 94% 86%,rgba(99,102,241,.24),transparent 70%);
+  filter:blur(46px) saturate(1.12)}
+.orb{box-shadow:inset -16px -20px 40px rgba(29,111,242,.16),
+  inset 10px 12px 26px rgba(255,255,255,.8),0 26px 54px rgba(11,42,91,.16)}
+.orb-3{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.95),
+  rgba(190,230,255,.42) 42%,transparent 74%)}
+.shard{background:linear-gradient(135deg,rgba(255,255,255,.55),rgba(255,255,255,.14) 58%,rgba(120,170,255,.16));
+  box-shadow:var(--liq-rim),0 24px 48px rgba(11,42,91,.16)}
+
+/* accent family */
+a{color:#1d6ff2}
+.hero-eyebrow,.eyebrow{color:#1d6ff2}
+.hero h1 .glow,.hero .glow{color:#1d6ff2;text-shadow:0 10px 34px rgba(29,111,242,.32)}
+.hero h1 em{background:none!important;-webkit-text-fill-color:#1d6ff2;color:#1d6ff2!important}
+.brand-mark{background:linear-gradient(135deg,#1d6ff2,#06b6d4 52%,#7c3aed);
+  box-shadow:0 8px 20px rgba(29,111,242,.35)}
+.server-status .dot{background:#06b6d4;box-shadow:0 0 0 4px rgba(6,182,212,.18)}
+.btn-primary,.btn-submit{
+  background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,0) 46%),
+    linear-gradient(135deg,#1d6ff2,#2563eb 55%,#06b6d4);
+  border-color:rgba(29,111,242,.5);
+  box-shadow:0 12px 26px rgba(29,111,242,.34),
+    inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(8,47,110,.35)}
+.btn-primary:hover,.btn-submit:hover{box-shadow:0 16px 32px rgba(29,111,242,.40),
+  inset 0 1px 0 rgba(255,255,255,.55)}
+.btn-run:hover,.btn-ghost:hover{color:#1d6ff2}
+.feature-card:hover,.contest-card:hover,.mode-card:hover{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,1),inset 1px 0 0 rgba(255,255,255,.55),
+    0 34px 64px -18px rgba(11,42,91,.30),0 14px 28px -12px rgba(29,111,242,.20),
+    0 0 0 1px rgba(29,111,242,.12)}
+.feature-card::after,.contest-card::after,.mode-card::after,.stat-card::after{
+  background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),
+    rgba(56,150,255,.16),transparent 62%)}
+.feature-icon,.mode-card-icon{background:linear-gradient(145deg,#1d6ff2,#06b6d4 60%,#22d3ee);
+  box-shadow:0 12px 24px rgba(29,111,242,.30),inset 0 1px 0 rgba(255,255,255,.45)}
+.mode-card:nth-child(3n+2) .mode-card-icon{background:linear-gradient(145deg,#06b6d4,#7c3aed)}
+.mode-card:nth-child(3n) .mode-card-icon{background:linear-gradient(145deg,#2563eb,#8b5cf6)}
+.battle-icon{background:linear-gradient(145deg,#1d6ff2,#7c3aed)!important}
+
+/* difficulty: Easy cyan / Medium blue-violet / Hard amber-coral sirf yahan */
+.badge-Easy,.db-easy{color:#0891b2;border-color:rgba(6,182,212,.30)}
+.badge-Easy{background:linear-gradient(165deg,rgba(207,250,254,.78),rgba(165,243,252,.46))}
+.badge-Medium{color:#4f46e5;border-color:rgba(99,102,241,.30)}
+.badge-Medium{background:linear-gradient(165deg,rgba(224,231,255,.80),rgba(199,210,254,.48))}
+.badge-Hard{color:#c2410c;border-color:rgba(245,158,11,.38)}
+.badge-Hard{background:linear-gradient(165deg,rgba(254,243,199,.80),rgba(253,230,138,.46))}
+.badge-live,.live-chip{color:#0891b2!important}
+
+/* inputs, tables, bars */
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(29,111,242,.45);border-color:#1d6ff2}
+.input:focus{border-color:#1d6ff2!important;box-shadow:0 0 0 4px rgba(29,111,242,.16)!important}
+tr:hover td{background:rgba(29,111,242,.045)}
+.acc-bar i,.battle-progress i,.ghost-bar-you{background:linear-gradient(90deg,#1d6ff2,#06b6d4)}
+.heat-1{background:rgba(6,182,212,.35)} .heat-3{background:rgba(29,111,242,.85)}
+.example-box{background:linear-gradient(165deg,rgba(255,255,255,.55),rgba(219,234,254,.40))}
+.tc-card pre,.tc-io,.diff-box{background:rgba(29,111,242,.055)!important;
+  border:1px solid rgba(29,111,242,.14)}
+
+/* terminal/editor navy, syntax palette se match */
+.hero-terminal,.console,.editor-wrap,.battle-editor-wrap,.dry-code-box,.code-block{
+  background:linear-gradient(165deg,#0c2a52,#0a2540 55%,#071a30);
+  box-shadow:0 40px 76px -20px rgba(10,37,64,.50),
+    inset 0 1px 0 rgba(255,255,255,.34),inset 1px 0 0 rgba(255,255,255,.14),
+    inset 0 -18px 34px rgba(6,182,212,.14),0 0 0 6px rgba(255,255,255,.20)}
+.hero-code .tok-kw,.console .tok-kw{color:#7dd3fc}
+.verdict-accepted,.form-ok{color:#0891b2}
+.certificate{background:linear-gradient(165deg,#ffffff,#eef6ff)}
+.viz-stage,.viz-canvas-wrap,.viz-bars,.viz-grid{
+  background:linear-gradient(180deg,#f2f7fd,#e6eff9)!important}
+/* band gehra hai — uspar seedha pada heading/subtitle halka rakho */
+main>h1,main>h2,.page>h1,.view>h1{color:#f4f9ff;text-shadow:0 2px 18px rgba(7,26,48,.35)}
+main>h1+p,main>h2+p,.page>h1+p,.view>h1+p{color:rgba(226,240,255,.92)}
+.section-head h1{color:#f4f9ff;text-shadow:0 2px 18px rgba(7,26,48,.38)}
+.section-head p{color:rgba(226,240,255,.94);text-shadow:0 1px 10px rgba(7,26,48,.30)}

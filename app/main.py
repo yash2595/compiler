@@ -62,7 +62,7 @@ async def lifespan(_app: FastAPI):
 # development keeps them. Evaluated once at startup, like the routes.
 _PRODUCTION = security_mod.is_production()
 app = FastAPI(
-    title="CodeArena Judge API", version="10.1.0", lifespan=lifespan,
+    title="CodeArena Judge API", version="10.2.0", lifespan=lifespan,
     docs_url=None if _PRODUCTION else "/docs",
     redoc_url=None if _PRODUCTION else "/redoc",
     openapi_url=None if _PRODUCTION else "/openapi.json")
@@ -274,7 +274,7 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "10.1.0",
+    return {"status": "ok", "service": "codearena-judge", "version": "10.2.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),
