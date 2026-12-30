@@ -52,7 +52,7 @@ def engine_client():
 
 def test_health_version_and_engine_features(client):
     body = client.get("/api/health").json()
-    assert body["version"] == "12.0.0"
+    assert body["version"] == "13.0.0"
     for feature in ("assembly-bytecode-view", "optimization-lab",
                     "sanitizers-asan-ubsan", "profiler-coverage",
                     "wasm-export", "compile-cache", "engine-status"):

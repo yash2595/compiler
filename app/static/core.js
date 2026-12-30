@@ -14,12 +14,21 @@
    ========================================================================== */
 (function () {
 
-const SUBTABS = [
-  ["debug", "Debugger"], ["travel", "Time-Travel"], ["flow", "Flowchart"],
-  ["struct", "Structures"], ["explain", "Explain"], ["ask", "Ask Code"],
-  ["bench", "Benchmark"], ["engine", "Engine"], ["files", "Files"],
-  ["share", "Share"],
+/* v13: 11 subtab ek line me ghiche hue the — ab grouped two-level nav.
+   Upar group pill (Debug/Samjho/Engine/Project), neeche sirf us group ke
+   subtab. Har group ka last khula subtab yaad rehta hai. */
+const GROUPS = [
+  ["debug-g", "Debug", [["debug", "Debugger"], ["travel", "Time-Travel"],
+    ["struct", "Structures"]]],
+  ["samjho-g", "Samjho", [["flow", "Flowchart"], ["explain", "Explain"],
+    ["ask", "Ask Code"]]],
+  ["engine-g", "Engine", [["engine", "Engine"], ["bench", "Benchmark"],
+    ["lab", "Lab"]]],
+  ["project-g", "Project", [["files", "Files"], ["share", "Share"]]],
 ];
+const SUBTABS = GROUPS.flatMap(([, , tabs]) => tabs);
+const GROUP_OF = {};
+GROUPS.forEach(([gid, , tabs]) => tabs.forEach(([id]) => { GROUP_OF[id] = gid; }));
 
 const S = {
   problem: null, mountedFor: null, subtab: "debug", studioOpen: false,
@@ -120,11 +129,20 @@ function mount(problem) {
   S.trace = null; S.idx = 0; S.flowLoaded = false; S.inspect = null;
   S.files = []; S.activeFile = 0; S.entryFile = "main.py"; S.projectId = null;
   box.dataset.ready = "1";
+  const activeGroup = GROUP_OF[S.subtab] || GROUPS[0][0];
   box.innerHTML = `
-    <div class="core-subtabs" role="tablist">
-      ${SUBTABS.map(([id, label]) =>
-        `<button class="core-subtab ${id === S.subtab ? "active" : ""}"
-           data-core-tab="${id}" role="tab">${label}</button>`).join("")}
+    <div class="core-nav">
+      <div class="core-groups" role="tablist" aria-label="Studio groups">
+        ${GROUPS.map(([gid, label]) =>
+          `<button class="core-group ${gid === activeGroup ? "active" : ""}"
+             data-core-group="${gid}" role="tab">${label}</button>`).join("")}
+      </div>
+      <div class="core-subtabs" role="tablist" aria-label="Studio tools">
+        ${SUBTABS.map(([id, label]) =>
+          `<button class="core-subtab ${id === S.subtab ? "active" : ""}"
+             data-core-tab="${id}" data-core-group-of="${GROUP_OF[id]}" role="tab"
+             ${GROUP_OF[id] === activeGroup ? "" : "hidden"}>${label}</button>`).join("")}
+      </div>
     </div>
     <div class="core-panels">
       ${SUBTABS.map(([id]) =>
@@ -132,16 +150,30 @@ function mount(problem) {
            ${id === S.subtab ? "" : "hidden"}></section>`).join("")}
     </div>`;
   els("[data-core-tab]", box).forEach(b => b.onclick = () => showSubtab(b.dataset.coreTab));
+  els("[data-core-group]", box).forEach(b => b.onclick = () => {
+    const gid = b.dataset.coreGroup;
+    if (GROUP_OF[S.subtab] === gid) return;
+    const remembered = S.groupTab?.[gid];
+    const first = GROUPS.find(g => g[0] === gid)[2][0][0];
+    showSubtab(remembered || first);
+  });
   renderDebug(); renderTravel(); renderFlow(); renderStruct();
-  renderExplain(); renderAsk(); renderBench(); renderEngine();
+  renderExplain(); renderAsk(); renderBench(); renderEngine(); renderLab();
   renderFiles(); renderShare();
   applySharedCodeOnce();
   hookEditor();
 }
 function showSubtab(id) {
   S.subtab = id;
-  els("[data-core-tab]").forEach(b =>
-    b.classList.toggle("active", b.dataset.coreTab === id));
+  const gid = GROUP_OF[id];
+  S.groupTab = S.groupTab || {};
+  if (gid) S.groupTab[gid] = id;
+  els("[data-core-group]").forEach(b =>
+    b.classList.toggle("active", b.dataset.coreGroup === gid));
+  els("[data-core-tab]").forEach(b => {
+    b.classList.toggle("active", b.dataset.coreTab === id);
+    b.hidden = b.dataset.coreGroupOf !== gid;
+  });
   SUBTABS.forEach(([name]) => {
     const p = el("#core-panel-" + name);
     if (p) p.hidden = name !== id;
@@ -151,6 +183,17 @@ function showSubtab(id) {
   /* Engine panel engine.js ka hai — khulte hi fresh language/status ke
      saath dobara render (purane results engine.js khud bacha leta hai). */
   if (id === "engine") renderEngine();
+  if (id === "lab") renderLab();
+}
+function renderLab() {
+  const p = el("#core-panel-lab");
+  if (!p) return;
+  if (window.LabStudio && typeof window.LabStudio.render === "function") {
+    window.LabStudio.render(p);
+  } else {
+    p.innerHTML = `<div class="core-err"><b>Lab panel load nahi hua:</b>
+      lab.js browser tak nahi pahuncha — page refresh karke dekho.</div>`;
+  }
 }
 function renderEngine() {
   const p = el("#core-panel-engine");

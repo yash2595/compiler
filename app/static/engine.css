@@ -259,3 +259,22 @@ button.eng-line-chip:hover{background:rgba(99,91,255,.22);transform:translateY(-
 .eng-kv tr:last-child td{border-bottom:none}
 .eng-kv-nested{border:1px solid rgba(10,37,64,.08);border-radius:10px;
   padding:4px 8px;margin:4px 0;background:rgba(255,255,255,.5)}
+
+/* ---------- v13 consistency (core.css wali scale) ----------
+   Engine ke inner tab ab Studio subtab jaisi halki ghost pill hain —
+   pehle har tab bada glass pill tha, panel bheed lagta tha. */
+.eng-head{margin:2px 0 14px}
+.eng-title{font-size:20px}
+.eng-tabs{gap:6px;padding:0 0 12px;flex-wrap:wrap;overflow:visible}
+.eng-tab{border:1px solid rgba(10,37,64,.10);background:rgba(255,255,255,.55);
+  font-size:12.5px;padding:6px 14px;box-shadow:none}
+.eng-tab:hover{transform:none;background:rgba(255,255,255,.88)}
+.eng-tab.active{color:#1d6ff2;border-color:rgba(29,111,242,.45);
+  background:rgba(29,111,242,.10);box-shadow:inset 0 0 0 1px rgba(29,111,242,.18)}
+.eng-tab.active:focus{color:#1d6ff2}
+.eng-card{padding:16px;border-radius:16px}
+.eng-card h4{margin:0 0 10px;font-weight:700}
+.eng-grid-2,.eng-stack{gap:14px}
+.eng-chip{box-shadow:none}
+.eng-err{border-radius:14px;padding:12px 16px}
+.eng-summary{border-radius:14px;padding:14px 16px}

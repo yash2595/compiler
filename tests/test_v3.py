@@ -278,7 +278,7 @@ def test_concurrency_limit(student_client):
 
 def test_health_reports_toolchain_versions(client):
     health = client.get("/api/health").json()
-    assert health["version"] == "12.0.0"
+    assert health["version"] == "13.0.0"
     assert "live-terminal-sse" in health["features"]
     python = next(l for l in health["languages"] if l["key"] == "python")
     assert python["available"] is True
