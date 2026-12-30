@@ -22,7 +22,14 @@ const TOOLS = [
   ["db", "SQL DB"],
   ["transpile", "Py → JS"],
   ["concurrency", "Threads"],
+  /* v14 studio2.js wale tool — render CodeArenaStudio2 ko delegate hota hai */
+  ["mutation", "Mutation"],
+  ["heatmap", "Heatmap"],
+  ["semdiff", "Semantic Diff"],
+  ["autotest", "Auto Tests"],
+  ["typing", "Typing"],
 ];
+const STUDIO2_TOOLS = ["mutation", "heatmap", "semdiff", "autotest", "typing"];
 const LANG_LABELS = { python: "Python 3", javascript: "JavaScript (Node)",
   cpp: "C++17", c: "C11", java: "Java" };
 
@@ -91,9 +98,10 @@ function render(panel) {
       <div>
         <p class="lab-eyebrow">Studio · Lab</p>
         <h3 class="lab-title">Code <span class="grad">Lab</span></h3>
-        <p class="lab-sub">Editor ke code par saat prayog — graph banao, scan
+        <p class="lab-sub">Editor ke code par baarah prayog — graph banao, scan
           karo, notebook chalao, package test karo, SQL ghumao, Python ko
-          JavaScript me badlo aur threads ki race pakdo.</p>
+          JavaScript me badlo, threads ki race pakdo, mutation se test parakho,
+          heatmap se slow jagah dhoondho aur typing rhythm dekho.</p>
       </div>
       <span class="lab-lang-badge">${escHtml(LANG_LABELS[lang()] || lang())}</span>
     </div>
@@ -108,6 +116,7 @@ function render(panel) {
   qa("[data-lab-tool]").forEach(b => b.onclick = () => showTool(b.dataset.labTool));
   renderGraphs(); renderScan(); renderNotebook(); renderPackages();
   renderDb(); renderTranspile(); renderConcurrency();
+  STUDIO2_TOOLS.forEach(renderStudio2);
   if (L.tool === "packages" && !L.pkgLoaded) loadPackages();
 }
 function showTool(id) {
@@ -119,6 +128,18 @@ function showTool(id) {
     if (s) s.hidden = name !== id;
   });
   if (id === "packages" && !L.pkgLoaded) loadPackages();
+  if (STUDIO2_TOOLS.includes(id)) renderStudio2(id);
+}
+function renderStudio2(id) {
+  const sec = q("#lab-sec-" + id);
+  if (!sec) return;
+  if (window.CodeArenaStudio2 &&
+      typeof window.CodeArenaStudio2.renderTool === "function") {
+    window.CodeArenaStudio2.renderTool(id, sec);
+  } else {
+    sec.innerHTML = emptyHtml(
+      "Studio2 panel load nahi hua — page refresh karke dekho.");
+  }
 }
 function toolShell(id, intro, controls, body) {
   return `<p class="lab-intro">${intro}</p>

@@ -35,7 +35,7 @@ def lab_client():
 
 def test_health_version_13(client):
     body = client.get("/api/health").json()
-    assert body["version"] == "13.0.0"
+    assert body["version"] == "14.0.0"
 
 
 def test_lab_requires_login(client):

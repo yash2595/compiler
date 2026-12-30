@@ -12,6 +12,20 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
+**v14 Studio tools (backend):** mutation testing (Python AST mutants —
+operator/compare/constant/and-or/+= swaps, max 12 — run only against the
+student's own visible tests, never hidden ones; score = killed/total),
+runtime heatmap (generated inputs, sizes 10–5000 × sorted/reverse/random/
+duplicates/negative-mix, Python/JS/C/C++, 2s per cell), semantic diff of
+two solutions (loop depth, recursion, data structures, closed-form vs
+loop, sorting, two-pointer, complexity estimate — Hinglish differences),
+live complexity meter (fast static time/space estimate with good/warn/bad
+level and Hinglish reasons, nothing executes), and auto edge-case tests
+(empty/zero/single/duplicates/negatives/large values actually run, with
+crashes/timeouts returned as counterexamples). Keyboard heatmap is
+frontend-local by design — no backend endpoint. All endpoints require
+login; executing ones share the judge rate limiter and sandbox.
+
 **v12 Compiler Engine:** Studio gains an Engine tab — real assembly view
 (C/C++ gcc/g++ -S Intel syntax with DWARF source-line→instruction mapping,
 Python dis bytecode, JS V8 Ignition bytecode, Java javap), optimization

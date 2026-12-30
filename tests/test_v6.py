@@ -548,7 +548,7 @@ def test_battle_random_problem_and_login_required(client):
 
 def test_health_reports_v6_features(client):
     health = client.get("/api/health").json()
-    assert health["version"] == "13.0.0"
+    assert health["version"] == "14.0.0"
     for feature in ("visual-dry-run", "code-analyzer", "hinglish-mentor",
                     "daily-problem", "xp-levels", "activity-feed",
                     "1v1-battles"):
