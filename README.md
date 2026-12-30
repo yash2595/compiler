@@ -12,8 +12,10 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
-**v7 Crazy Modes + Glassmorphism UI:** frosted-glass interface over a
-living gradient mesh (editor stays solid for readability), plus thirteen
+**v8 Premium Glassmorphism:** refined frosted-glass interface — deep
+charcoal-navy, one muted teal aurora, single emerald accent, Inter
+typography, generous spacing (editor stays solid for readability).
+**v7 Crazy Modes:** thirteen
 practice modes — Ghost Race (race your recorded past best / anonymized top
 solver), Reverse Engineering + Code Golf (mystery-rule inference tested on
 unseen inputs, shortest-code scoring vs par), Bug Hunt (28 machine-verified

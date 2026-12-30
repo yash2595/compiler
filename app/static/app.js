@@ -3197,9 +3197,9 @@ function cycleTheme() {
 function defineMonacoThemes() {
   if (!window.monaco) return;
   const defs = {
-    "codearena-dark": { base: "vs-dark", bg: "#0a0f18", fg: "#d6deeb",
-      line: "#101a2a", cursor: "#2fbf8f", kw: "7ee2c0", str: "e8c07d",
-      num: "f0a35e", type: "7dd3fc", fn: "a5d6ff", comment: "66738a" },
+    "codearena-dark": { base: "vs-dark", bg: "#0b0e13", fg: "#d8dde6",
+      line: "#12161e", cursor: "#3ecf9b", kw: "8fd8bd", str: "d8b98a",
+      num: "d9a06b", type: "93b8d8", fn: "a8c8e8", comment: "6b7484" },
     "codearena-midnight": { base: "vs-dark", bg: "#060d1f", fg: "#d7e6ff",
       line: "#0c1a38", cursor: "#38bdf8", kw: "7dd3fc", str: "fde68a",
       num: "f9a8d4", type: "a5b4fc", fn: "93c5fd", comment: "5b729e" },
@@ -3233,6 +3233,12 @@ function defineMonacoThemes() {
         "editor.selectionBackground": d.base === "vs" ? "#bfe3ff" : "#264f78",
         "editorWidget.background": d.bg,
         "editorWidget.border": d.line,
+        "editorBracketHighlight.foreground1": "#9aa3b2",
+        "editorBracketHighlight.foreground2": "#7fb8a4",
+        "editorBracketHighlight.foreground3": "#93a8c4",
+        "editorBracketHighlight.foreground4": "#b8a888",
+        "editorBracketHighlight.foreground5": "#9aa3b2",
+        "editorBracketHighlight.foreground6": "#7fb8a4",
       },
     });
   }

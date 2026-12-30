@@ -62,7 +62,7 @@ async def lifespan(_app: FastAPI):
 # development keeps them. Evaluated once at startup, like the routes.
 _PRODUCTION = security_mod.is_production()
 app = FastAPI(
-    title="CodeArena Judge API", version="7.0.0", lifespan=lifespan,
+    title="CodeArena Judge API", version="8.0.0", lifespan=lifespan,
     docs_url=None if _PRODUCTION else "/docs",
     redoc_url=None if _PRODUCTION else "/redoc",
     openapi_url=None if _PRODUCTION else "/openapi.json")

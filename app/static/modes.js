@@ -1,5 +1,5 @@
 "use strict";
-/* CodeArena v7 Crazy Modes — ghost race, reverse+golf, bug hunt,
+/* CodeArena v8 Crazy Modes — ghost race, reverse+golf, bug hunt,
    break-my-code, visualizer, interview, weakness radar, certificate,
    classroom, translate, replay, tournament, generator. */
 
@@ -102,7 +102,7 @@ async function viewCrazyHub() {
   appEl.className = "app";
   appEl.innerHTML = `
   <div class="mode-hero reveal">
-    <div class="page-eyebrow">CodeArena v7</div>
+    <div class="page-eyebrow">CodeArena v8</div>
     <h1>Crazy Modes</h1>
     <p>Normal compiler to har jagah hai. Yahan ghost se race hai, bug hunt hai,
        system tumhara code todne aata hai, aur interviewer Hinglish me sawal
@@ -116,7 +116,7 @@ function homeSection() {
   slot.innerHTML = `
   <section class="home-crazy">
     <div class="section-head"><div>
-      <div class="page-eyebrow">Crazy Modes · v7</div>
+      <div class="page-eyebrow">Crazy Modes</div>
       <h2>Ye compiler sirf compiler nahi hai</h2></div>
       <a href="#/crazy">Saare modes →</a></div>
     ${modeCardsHtml(6)}
