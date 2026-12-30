@@ -25,6 +25,7 @@ run) is the isolation path; see docker-compose.yml and README.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import resource
@@ -34,6 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from . import errors as error_parser
@@ -127,7 +129,8 @@ def _make_preexec(cpu_seconds: int, memory_mb: int, file_size_bytes: int):
 
 
 def sandbox_kwargs(language_key: str, workdir: str, *,
-                   cpu_seconds: int, compile_step: bool = False) -> dict:
+                   cpu_seconds: int, compile_step: bool = False,
+                   memory_mb: int | None = None) -> dict:
     """Popen/create_subprocess_exec kwargs for one compile/run child:
     scrubbed env, own session (process-group kill), rlimits.
 
@@ -142,12 +145,13 @@ def sandbox_kwargs(language_key: str, workdir: str, *,
     }
     if SANDBOX_MODE != "docker":
         if compile_step:
-            memory_mb = _COMPILE_MEMORY_LIMIT_MB.get(language_key, 1024)
+            default_memory_mb = _COMPILE_MEMORY_LIMIT_MB.get(language_key, 1024)
             file_size = _COMPILE_FILE_SIZE_LIMIT_BYTES
         else:
-            memory_mb = _MEMORY_LIMIT_MB.get(language_key, 512)
+            default_memory_mb = _MEMORY_LIMIT_MB.get(language_key, 512)
             file_size = _FILE_SIZE_LIMIT_BYTES
-        kwargs["preexec_fn"] = _make_preexec(cpu_seconds, memory_mb, file_size)
+        kwargs["preexec_fn"] = _make_preexec(
+            cpu_seconds, memory_mb or default_memory_mb, file_size)
     return kwargs
 
 
@@ -255,6 +259,181 @@ def language_status() -> list[dict]:
     ]
 
 
+# --------------------------------------------------------------------------
+# Compile cache (v12)
+#
+# Compiled languages only (C/C++/Java): the same code submitted again —
+# a re-run, a second test batch, another student with identical code —
+# skips the compiler entirely. Key = sha256(language + full code +
+# compile command + toolchain version + sandbox mode), so a flag or
+# compiler change can never serve a stale binary (no cache poisoning
+# across toolchains). Artifacts are COPIED into each run's temp dir,
+# never executed in place: student code cannot modify/delete the cached
+# binary for the next user. LRU, max 64 entries, thread-safe.
+# --------------------------------------------------------------------------
+
+CACHE_MAX_ENTRIES = 64
+
+
+def _cache_dir() -> str:
+    configured = os.environ.get("CODEARENA_CACHE_DIR", "").strip()
+    candidates = [configured] if configured else []
+    candidates.append(os.path.join(tempfile.gettempdir(),
+                                   "codearena-compile-cache"))
+    for path in candidates:
+        try:
+            os.makedirs(path, exist_ok=True)
+            return path
+        except OSError:
+            continue  # e.g. /data not writable on this deployment
+    return candidates[-1]
+
+
+class _CompileCache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._lru: OrderedDict[str, int] = OrderedDict()  # key -> bytes
+        self._hits = 0
+        self._misses = 0
+        self._scanned = False
+
+    def _scan_locked(self, base: str) -> None:
+        """Adopt entries left by a previous process (oldest first)."""
+        if self._scanned:
+            return
+        self._scanned = True
+        try:
+            names = sorted(
+                (n for n in os.listdir(base)
+                 if len(n) == 64 and all(c in "0123456789abcdef" for c in n)),
+                key=lambda n: os.path.getmtime(os.path.join(base, n)))
+        except OSError:
+            return
+        for name in names:
+            size = _dir_size(os.path.join(base, name))
+            if size > 0:
+                self._lru[name] = size
+        self._evict_locked(base)
+
+    def _evict_locked(self, base: str) -> None:
+        while len(self._lru) > CACHE_MAX_ENTRIES:
+            old_key, _ = self._lru.popitem(last=False)
+            shutil.rmtree(os.path.join(base, old_key), ignore_errors=True)
+
+    def lookup(self, key: str, workdir: str) -> bool:
+        """Copy cached artifacts into workdir. True on hit."""
+        base = _cache_dir()
+        with self._lock:
+            self._scan_locked(base)
+            entry = os.path.join(base, key)
+            if key not in self._lru or not os.path.isdir(entry):
+                self._lru.pop(key, None)
+                self._misses += 1
+                return False
+            try:
+                names = os.listdir(entry)
+                if not names:  # corrupt/empty entry — never serve it
+                    shutil.rmtree(entry, ignore_errors=True)
+                    self._lru.pop(key, None)
+                    self._misses += 1
+                    return False
+                for name in names:
+                    shutil.copy2(os.path.join(entry, name),
+                                 os.path.join(workdir, name))
+            except OSError:
+                self._misses += 1
+                return False
+            self._lru.move_to_end(key)
+            self._hits += 1
+            return True
+
+    def store(self, key: str, workdir: str, artifacts: list[str]) -> None:
+        base = _cache_dir()
+        tmp = tempfile.mkdtemp(prefix=".tmp-", dir=base)
+        try:
+            total = 0
+            for name in artifacts:
+                src = os.path.join(workdir, name)
+                shutil.copy2(src, os.path.join(tmp, name))
+                total += os.path.getsize(src)
+            with self._lock:
+                self._scan_locked(base)
+                entry = os.path.join(base, key)
+                if os.path.isdir(entry) and os.listdir(entry):
+                    shutil.rmtree(tmp, ignore_errors=True)
+                else:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    os.rename(tmp, entry)  # atomic publish
+                self._lru[key] = total
+                self._lru.move_to_end(key)
+                self._evict_locked(base)
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def stats(self) -> dict:
+        base = _cache_dir()
+        with self._lock:
+            self._scan_locked(base)
+            return {"hits": self._hits, "misses": self._misses,
+                    "entries": len(self._lru),
+                    "bytes": sum(self._lru.values()),
+                    "max_entries": CACHE_MAX_ENTRIES}
+
+    def clear(self) -> None:
+        """Test/maintenance helper: drop every entry + counters."""
+        base = _cache_dir()
+        with self._lock:
+            for key in list(self._lru):
+                shutil.rmtree(os.path.join(base, key), ignore_errors=True)
+            self._lru.clear()
+            self._hits = self._misses = 0
+            self._scanned = True
+
+
+def _dir_size(path: str) -> int:
+    total = 0
+    try:
+        for name in os.listdir(path):
+            try:
+                total += os.path.getsize(os.path.join(path, name))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
+
+
+_compile_cache = _CompileCache()
+
+
+def cache_stats() -> dict:
+    return _compile_cache.stats()
+
+
+def _cache_key(language: Language, code: str) -> str:
+    digest = hashlib.sha256()
+    for part in (language.key, code, "\0".join(language.compile_cmd or ()),
+                 toolchain_version(language.toolchain) or "?",
+                 SANDBOX_MODE):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _compiled_artifacts(language: Language, workdir: str) -> list[str]:
+    """Files a successful compile produced and a run needs."""
+    if language.key in ("c", "cpp"):
+        return ["solution"] if os.path.isfile(
+            os.path.join(workdir, "solution")) else []
+    if language.key == "java":
+        try:
+            return sorted(n for n in os.listdir(workdir)
+                          if n.endswith(".class"))
+        except OSError:
+            return []
+    return []
+
+
 @dataclass
 class RunResult:
     status: str  # ok | runtime_error | compile_error | tle | unavailable
@@ -264,6 +443,7 @@ class RunResult:
     memory_kb: int | None = None  # peak child RSS (ru_maxrss, KB on Linux)
     message: str = ""
     errors: list = field(default_factory=list)  # structured, see errors.py
+    cache_hit: bool = False  # compiled binary came from the compile cache
 
 
 @dataclass
@@ -397,10 +577,15 @@ class _Prepared:
         self._tmp = tempfile.TemporaryDirectory(prefix="codearena-")
         self.workdir = self._tmp.name
         self.compile_error: str | None = None
+        self.cache_hit = False
         path = os.path.join(self.workdir, language.filename)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(code)
         if language.compile_cmd:
+            cache_key = _cache_key(language, code)
+            if _compile_cache.lookup(cache_key, self.workdir):
+                self.cache_hit = True
+                return
             outcome = _run_capped(
                 sandbox_wrap(list(language.compile_cmd), self.workdir),
                 stdin_data=b"", timeout=COMPILE_TIMEOUT_SECONDS,
@@ -413,6 +598,10 @@ class _Prepared:
                 self.compile_error = _truncate(
                     outcome.stderr or outcome.stdout,
                     outcome.stderr_truncated or outcome.stdout_truncated)
+            else:
+                artifacts = _compiled_artifacts(language, self.workdir)
+                if artifacts:
+                    _compile_cache.store(cache_key, self.workdir, artifacts)
 
     def run(self, stdin: str, time_limit: float | None = None) -> RunResult:
         limit = time_limit if time_limit is not None else TIME_LIMIT_SECONDS
@@ -430,6 +619,7 @@ class _Prepared:
                 stderr=_truncate(outcome.stderr, outcome.stderr_truncated),
                 runtime_ms=int(limit * 1000),
                 message=f"Exceeded {limit:g}s time limit.",
+                cache_hit=self.cache_hit,
             )
         peak_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         stdout = _truncate(outcome.stdout, outcome.stdout_truncated)
@@ -445,9 +635,11 @@ class _Prepared:
                                    + sig_error["message"]).strip()
             return RunResult(status="runtime_error", stdout=stdout,
                              stderr=stderr_text, runtime_ms=runtime_ms,
-                             memory_kb=int(peak_kb), errors=errors)
+                             memory_kb=int(peak_kb), errors=errors,
+                             cache_hit=self.cache_hit)
         return RunResult(status="ok", stdout=stdout, stderr=stderr_text,
-                         runtime_ms=runtime_ms, memory_kb=int(peak_kb))
+                         runtime_ms=runtime_ms, memory_kb=int(peak_kb),
+                         cache_hit=self.cache_hit)
 
     def close(self) -> None:
         self._tmp.cleanup()

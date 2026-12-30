@@ -12,6 +12,17 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
+**v12 Compiler Engine:** Studio gains an Engine tab — real assembly view
+(C/C++ gcc/g++ -S Intel syntax with DWARF source-line→instruction mapping,
+Python dis bytecode, JS V8 Ignition bytecode, Java javap), optimization
+ladder (-O0..-O3 compile/run time, binary size, instruction count compared),
+AddressSanitizer+UBSan runs with parsed leak/overflow/UB findings,
+coverage heatmap + profiler (Python settrace+cProfile, C/C++ gcov),
+WebAssembly compilation via clang wasm32 (pure functions export and run
+in the browser), and a judge-engine panel (sandbox rlimits, hash-based
+compile cache with hit/miss stats, queue limits; admin sees queue stats).
+WASM is nostdlib — printf/cin programs honestly fail with a pure-function
+hint. Sanitizer/coverage limits are stated in the UI, never faked.
 **v11 Compiler Core Studio:** the workspace gains a Studio tab with a
 real Python debugger (gutter breakpoints, continue/step-over/step-in,
 watch table, call stack), time-travel execution scrubbing with a

@@ -44,7 +44,7 @@ def test_health_version_and_features(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "11.0.0"
+    assert body["version"] == "12.0.0"
     for feature in ("core-trace-breakpoints", "flowchart",
                     "code-fingerprint", "ask-your-code", "benchmark",
                     "multi-file-projects", "share-embed",

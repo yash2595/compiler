@@ -17,7 +17,8 @@
 const SUBTABS = [
   ["debug", "Debugger"], ["travel", "Time-Travel"], ["flow", "Flowchart"],
   ["struct", "Structures"], ["explain", "Explain"], ["ask", "Ask Code"],
-  ["bench", "Benchmark"], ["files", "Files"], ["share", "Share"],
+  ["bench", "Benchmark"], ["engine", "Engine"], ["files", "Files"],
+  ["share", "Share"],
 ];
 
 const S = {
@@ -132,7 +133,8 @@ function mount(problem) {
     </div>`;
   els("[data-core-tab]", box).forEach(b => b.onclick = () => showSubtab(b.dataset.coreTab));
   renderDebug(); renderTravel(); renderFlow(); renderStruct();
-  renderExplain(); renderAsk(); renderBench(); renderFiles(); renderShare();
+  renderExplain(); renderAsk(); renderBench(); renderEngine();
+  renderFiles(); renderShare();
   applySharedCodeOnce();
   hookEditor();
 }
@@ -146,6 +148,19 @@ function showSubtab(id) {
   });
   if (id === "flow" && !S.flowLoaded) loadFlowchart();
   if (id === "files") syncMainFileFromEditor(false);
+  /* Engine panel engine.js ka hai — khulte hi fresh language/status ke
+     saath dobara render (purane results engine.js khud bacha leta hai). */
+  if (id === "engine") renderEngine();
+}
+function renderEngine() {
+  const p = el("#core-panel-engine");
+  if (!p) return;
+  if (window.EngineStudio && typeof window.EngineStudio.render === "function") {
+    window.EngineStudio.render(p);
+  } else {
+    p.innerHTML = `<div class="core-err"><b>Engine panel load nahi hua:</b>
+      engine.js browser tak nahi pahuncha — page refresh karke dekho.</div>`;
+  }
 }
 function onBottomTab(name) {
   S.studioOpen = name === "studio";
