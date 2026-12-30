@@ -14,11 +14,19 @@ runs code as a real terminal session:
 Sessions are in-memory with a replay buffer, so an SSE client that
 connects a moment late still receives every event from the start.
 Concurrency is capped per user and executions are rate-limited.
+
+Children get the same hardening as the batch judge (app/judge.py):
+scrubbed environment, own process group killed on stop/timeout, and
+POSIX rlimits. In test/submit mode NEITHER stdout NOR stderr is
+streamed — a program can print the hidden input it was fed to stderr,
+so pumping stderr there would leak hidden tests; visible-test details
+are reported in the test_result event instead.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import shutil
 import tempfile
@@ -28,7 +36,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import errors as error_parser
-from .judge import CODE_CAP_BYTES, LANGUAGES, normalize, sandbox_wrap
+from . import security as security_mod
+from .judge import (CODE_CAP_BYTES, LANGUAGES, is_python_syntax_error,
+                    kill_process_group, normalize, sandbox_kwargs,
+                    sandbox_wrap, signal_error)
 
 MAX_CONCURRENT_PER_USER = int(os.environ.get("CODEARENA_MAX_CONCURRENT", "2"))
 RATE_LIMIT_PER_MINUTE = int(os.environ.get("CODEARENA_RATE_LIMIT", "30"))
@@ -56,6 +67,7 @@ class Execution:
     tests: list[dict] = field(default_factory=list)   # input/output/visible
     time_limit: float = 2.0
     on_complete: Callable[[dict], dict] | None = None  # persist submission
+    rate_key: str = ""               # shared judge-limiter bucket
     status: str = "queued"           # queued|running|finished|stopped
     events: list[dict] = field(default_factory=list)
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
@@ -64,6 +76,7 @@ class Execution:
     stop_requested: bool = False
     created_at: float = field(default_factory=time.time)
     result: dict = field(default_factory=dict)
+    _slot: Any = field(default=None, repr=False)  # limiter context manager
 
     def emit(self, event: dict) -> None:
         event.setdefault("seq", len(self.events))
@@ -74,26 +87,26 @@ class Execution:
 class ExecutionManager:
     def __init__(self) -> None:
         self.executions: dict[str, Execution] = {}
-        self._rate: dict[str, list[float]] = {}
 
     # -- admission control -------------------------------------------------
     def create(self, **kwargs: Any) -> Execution:
+        # Shared with the batch judge endpoints (app/security.py): one
+        # 30/minute + 2-concurrent bucket per user/IP across both, so
+        # alternating streaming/batch cannot double the caps. The slot
+        # is held for the execution's lifetime and released in
+        # _run_execution's finally (before the exit event is emitted).
         owner = kwargs["owner"]
+        rate_key = kwargs.get("rate_key") or (
+            "api" if owner == "api" else f"user:{owner}")
+        kwargs["rate_key"] = rate_key
+        slot = security_mod.judge_slot_key(rate_key)
+        try:
+            slot.__enter__()
+        except security_mod.RateLimitExceeded as exc:
+            raise ExecutionRejected(exc.status_code, exc.message) from exc
         now = time.time()
-        active = [e for e in self.executions.values()
-                  if e.owner == owner and e.status in ("queued", "running")]
-        if len(active) >= MAX_CONCURRENT_PER_USER:
-            raise ExecutionRejected(
-                429, f"Too many running executions (max {MAX_CONCURRENT_PER_USER}). "
-                     "Stop one first.")
-        window = [t for t in self._rate.get(owner, []) if now - t < 60]
-        if len(window) >= RATE_LIMIT_PER_MINUTE:
-            raise ExecutionRejected(
-                429, f"Rate limit reached ({RATE_LIMIT_PER_MINUTE} runs/minute). "
-                     "Wait a moment and try again.")
-        window.append(now)
-        self._rate[owner] = window
         execution = Execution(id=uuid.uuid4().hex[:16], **kwargs)
+        execution._slot = slot
         self.executions[execution.id] = execution
         # Opportunistic cleanup of old finished sessions.
         for old_id, old in list(self.executions.items()):
@@ -108,16 +121,19 @@ class ExecutionManager:
         return execution
 
     def start(self, execution: Execution) -> None:
-        execution.task = asyncio.get_running_loop().create_task(
-            _run_execution(execution))
+        try:
+            execution.task = asyncio.get_running_loop().create_task(
+                _run_execution(execution))
+        except Exception:
+            _release_slot(execution)
+            raise
 
     async def stop(self, execution: Execution) -> None:
         execution.stop_requested = True
         if execution.proc is not None and execution.proc.returncode is None:
-            try:
-                execution.proc.kill()
-            except ProcessLookupError:
-                pass
+            # Whole process group: children the program spawned must
+            # not outlive the Stop button.
+            kill_process_group(execution.proc.pid)
 
     async def write_stdin(self, execution: Execution, data: str,
                           eof: bool = False) -> bool:
@@ -138,6 +154,12 @@ class ExecutionManager:
 manager = ExecutionManager()
 
 
+def _release_slot(execution: Execution) -> None:
+    slot, execution._slot = execution._slot, None
+    if slot is not None:
+        slot.__exit__(None, None, None)
+
+
 def _display_cmd(cmd: tuple[str, ...] | list[str]) -> str:
     return "$ " + " ".join(cmd)
 
@@ -153,27 +175,48 @@ def _run_command(language_key: str) -> list[str]:
 
 
 async def _pump(stream: asyncio.StreamReader, execution: Execution,
-                kind: str, sink: list[str], budget: list[int]) -> None:
+                kind: str, sink: list[str], budget: list[int],
+                emit_output: bool = True) -> None:
+    """Drain one pipe. The sink is hard-capped at STREAM_OUTPUT_CAP
+    (excess drained and discarded, never buffered), and when
+    emit_output is False nothing is emitted at all — test/submit mode
+    must not stream stdout OR stderr, or hidden test data the program
+    echoes would leak to the client."""
+    sink_chars = 0
+    sink_truncated = False
     while True:
-        chunk = await stream.read(1024)
+        chunk = await stream.read(4096)
         if not chunk:
             break
         text = chunk.decode("utf-8", "replace")
-        sink.append(text)
-        if budget[0] > 0:
+        if sink_chars < STREAM_OUTPUT_CAP:
+            piece = text[:STREAM_OUTPUT_CAP - sink_chars]
+            sink.append(piece)
+            sink_chars += len(piece)
+            if len(piece) < len(text):
+                sink_truncated = True
+        else:
+            sink_truncated = True
+        if emit_output and budget[0] > 0:
             execution.emit({"type": kind, "data": text[:budget[0]]})
             budget[0] -= len(text)
             if budget[0] <= 0:
                 execution.emit({"type": "notice",
                                 "data": "[output truncated — cap reached]\n"})
+    if sink_truncated:
+        sink.append("\n[output truncated]")
 
 
-async def _spawn(execution: Execution, cmd: list[str], workdir: str):
+async def _spawn(execution: Execution, cmd: list[str], workdir: str,
+                 *, cpu_seconds: int, compile_step: bool = False):
     proc = await asyncio.create_subprocess_exec(
-        *cmd, cwd=workdir,
+        *cmd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **sandbox_kwargs(execution.language, workdir,
+                         cpu_seconds=cpu_seconds,
+                         compile_step=compile_step),
     )
     execution.proc = proc
     return proc
@@ -181,19 +224,27 @@ async def _spawn(execution: Execution, cmd: list[str], workdir: str):
 
 async def _run_one(execution: Execution, cmd: list[str], workdir: str,
                    stdin_data: str | None, time_limit: float,
-                   stream_output: bool = True) -> dict:
+                   stream_output: bool = True,
+                   compile_step: bool = False) -> dict:
     """Run one process, streaming output; stdin_data=None means interactive
-    (stdin stays open for terminal typing until EOF/stop/timeout)."""
-    proc = await _spawn(execution, sandbox_wrap(cmd, workdir), workdir)
+    (stdin stays open for terminal typing until EOF/stop/timeout).
+    stream_output=False (test/submit mode) suppresses BOTH stdout and
+    stderr events — see module docstring (hidden-test leak)."""
+    proc = await _spawn(
+        execution, sandbox_wrap(cmd, workdir), workdir,
+        cpu_seconds=int(math.ceil(time_limit)) + 1
+        + (5 if compile_step else 0),
+        compile_step=compile_step)
     stdout_parts: list[str] = []
     stderr_parts: list[str] = []
     budget = [STREAM_OUTPUT_CAP]
     pumps = [
-        asyncio.create_task(_pump(proc.stdout, execution,
-                                  "stdout" if stream_output else "hidden_stdout",
-                                  stdout_parts, budget if stream_output else [0])),
+        asyncio.create_task(_pump(proc.stdout, execution, "stdout",
+                                  stdout_parts, budget,
+                                  emit_output=stream_output)),
         asyncio.create_task(_pump(proc.stderr, execution, "stderr",
-                                  stderr_parts, budget)),
+                                  stderr_parts, budget,
+                                  emit_output=stream_output)),
     ]
     if stdin_data is not None:
         try:
@@ -209,10 +260,7 @@ async def _run_one(execution: Execution, cmd: list[str], workdir: str,
         await asyncio.wait_for(proc.wait(), timeout=time_limit)
     except asyncio.TimeoutError:
         timed_out = True
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+        kill_process_group(proc.pid)
         await proc.wait()
     await asyncio.gather(*pumps, return_exceptions=True)
     execution.proc = None
@@ -258,7 +306,8 @@ async def _run_execution(execution: Execution) -> None:
                                 "data": _display_cmd(lang.compile_cmd) + "\n"})
                 compile_run = await _run_one(
                     execution, list(lang.compile_cmd), workdir,
-                    stdin_data="", time_limit=COMPILE_TIMEOUT)
+                    stdin_data="", time_limit=COMPILE_TIMEOUT,
+                    compile_step=True)
                 if compile_run["exit_code"] != 0:
                     parsed = error_parser.parse_errors(
                         execution.language, compile_run["stderr"])
@@ -289,11 +338,16 @@ async def _run_execution(execution: Execution) -> None:
                     time_limit=CUSTOM_TIME_LIMIT)
                 parsed = error_parser.parse_errors(execution.language,
                                                    result["stderr"])
+                if not parsed:
+                    sig = signal_error(result["exit_code"])
+                    parsed = [sig] if sig else []
                 if parsed:
                     execution.emit({"type": "runtime_error", "errors": parsed})
                 execution.result = {
                     "verdict": ("Stopped" if result["stopped"] else
                                 "Time Limit Exceeded" if result["timed_out"] else
+                                "Compile Error" if is_python_syntax_error(
+                                    execution.language, parsed) else
                                 "Runtime Error" if result["exit_code"] != 0 else "OK"),
                     "exit_code": result["exit_code"],
                     "runtime_ms": result["runtime_ms"], "errors": parsed}
@@ -326,7 +380,11 @@ async def _run_execution(execution: Execution) -> None:
                 elif run["exit_code"] != 0:
                     status = "runtime_error"
                     if verdict == "Accepted":
-                        verdict = "Runtime Error"
+                        verdict = ("Compile Error" if is_python_syntax_error(
+                            execution.language,
+                            error_parser.parse_errors(execution.language,
+                                                      run["stderr"]))
+                            else "Runtime Error")
                 elif normalize(run["stdout"]) == normalize(test["output"]):
                     status = "passed"
                     passed += 1
@@ -336,6 +394,9 @@ async def _run_execution(execution: Execution) -> None:
                         verdict = "Wrong Answer"
                 parsed = error_parser.parse_errors(execution.language,
                                                    run["stderr"])
+                if not parsed:
+                    sig = signal_error(run["exit_code"])
+                    parsed = [sig] if sig else []
                 event = {"type": "test_result", "index": i + 1,
                          "visible": visible, "status": status,
                          "runtime_ms": run["runtime_ms"],
@@ -362,6 +423,9 @@ async def _run_execution(execution: Execution) -> None:
         execution.result = {"verdict": "Runtime Error", "message": str(exc)}
     finally:
         execution.status = "stopped" if execution.stop_requested else "finished"
+        # Release before emitting exit so a client that immediately
+        # starts the next run never races its own finished slot.
+        _release_slot(execution)
         execution.emit({
             "type": "exit",
             "status": execution.status,

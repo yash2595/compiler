@@ -23,6 +23,8 @@ services:
       CODEARENA_SANDBOX_IMAGE: codearena-judge:latest
       CODEARENA_SANDBOX_MEMORY: 256m
       CODEARENA_SANDBOX_CPUS: "1"
+      # Set when serving over HTTPS (disables /docs, Secure cookie, HSTS):
+      # CODEARENA_ENV: production
       # CODEARENA_API_KEY: change-me   # enable for MyLAT server-to-server
     volumes:
       - codearena-data:/data

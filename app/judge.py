@@ -1,20 +1,38 @@
 """Execution engine for CodeArena.
 
 Runs untrusted code in a subprocess inside a fresh temporary directory,
-with a hard wall-clock timeout and an output cap. This is suitable for
-local / personal use and for a single-tenant judge service. It is NOT a
-production sandbox for arbitrary public code execution: for that, run the
-judge inside a container with CPU/memory/network limits (or use Judge0).
-See README.md, "Security model".
+with a hard wall-clock timeout and an output cap. Hardening applied to
+every compile/run child (see README.md, "Security model"):
+
+  * scrubbed environment — only PATH, HOME=<workdir>, LANG and
+    TMPDIR=<workdir> reach executed code, never inherited secrets
+    (API keys, database URLs, ... from the server process);
+  * its own session/process group (start_new_session=True), and the
+    whole group is SIGKILLed on timeout so spawned children cannot
+    outlive the run;
+  * POSIX rlimits via preexec_fn (CPU seconds, address space, file
+    size, core dumps off, process count for non-root);
+  * stdout/stderr are drained with a hard cap while the program runs,
+    so an output flood cannot grow server memory.
+
+Honest limitation: in subprocess mode the network CANNOT be blocked
+and the filesystem is the host's — this is suitable for local /
+personal use and a single-tenant judge service, NOT a production
+sandbox for arbitrary public code execution. Docker mode
+(CODEARENA_SANDBOX=docker, --network none + cpu/memory/pids caps per
+run) is the isolation path; see docker-compose.yml and README.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import resource
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -46,6 +64,136 @@ def sandbox_wrap(cmd: list[str], workdir: str) -> list[str]:
             "--tmpfs", "/tmp:rw,size=64m",
             "-v", f"{workdir}:/work:rw", "-w", "/work",
             SANDBOX_IMAGE, *cmd]
+
+
+def scrubbed_env(workdir: str) -> dict[str, str]:
+    """The ONLY environment executed code ever sees. Inheriting the
+    server environment would hand student code every secret the server
+    was started with (CODEARENA_API_KEY, cloud credentials, ...)."""
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": workdir,
+        "LANG": "C.UTF-8",
+        "TMPDIR": workdir,
+    }
+
+
+# RLIMIT_AS (virtual address space) per language. Python/C/C++ run
+# happily in 512 MB. Node/V8 reserves >1 GB of virtual space before
+# user code runs (measured: Node 24 dies at 1 GB, starts at 1.5 GB),
+# and the JVM reserves gigabytes (compressed class space alone is a
+# 1 GB reservation), so those get larger virtual caps; their real
+# memory is still bounded by the wall clock, RLIMIT_CPU and, in docker
+# mode, the container memory limit.
+_MEMORY_LIMIT_MB = {
+    "python": 512,
+    "c": 512,
+    "cpp": 512,
+    "javascript": 2048,
+    "java": 4096,
+}
+_COMPILE_MEMORY_LIMIT_MB = {
+    "c": 1024,
+    "cpp": 1024,
+    "java": 4096,
+}
+_FILE_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
+_COMPILE_FILE_SIZE_LIMIT_BYTES = 32 * 1024 * 1024
+# RLIMIT_NPROC counts tasks per real UID (not per process tree), so it
+# must stay generous or a busy multi-user server / JVM thread pool
+# breaks; 1024 still stops an unbounded fork bomb. Skipped for root:
+# root bypasses the limit anyway, and the judge should not run as root.
+_NPROC_LIMIT = 1024
+
+
+def _make_preexec(cpu_seconds: int, memory_mb: int, file_size_bytes: int):
+    """preexec_fn applying rlimits in the child between fork and exec.
+    Only async-signal-safe-ish setrlimit calls — no locks, no I/O — so
+    it is safe to use from the threaded server / event loop."""
+    def _apply() -> None:
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+        mem = memory_mb * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+        resource.setrlimit(resource.RLIMIT_FSIZE,
+                           (file_size_bytes, file_size_bytes))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if os.geteuid() != 0:
+            try:
+                resource.setrlimit(resource.RLIMIT_NPROC,
+                                   (_NPROC_LIMIT, _NPROC_LIMIT))
+            except (ValueError, OSError):
+                pass  # a lower inherited hard limit already applies
+    return _apply
+
+
+def sandbox_kwargs(language_key: str, workdir: str, *,
+                   cpu_seconds: int, compile_step: bool = False) -> dict:
+    """Popen/create_subprocess_exec kwargs for one compile/run child:
+    scrubbed env, own session (process-group kill), rlimits.
+
+    In docker mode the rlimits are skipped: they would apply to the
+    docker CLI client (a Go binary with large virtual reservations),
+    while the container's own --memory/--cpus/--pids-limit are the
+    real boundary for the executed code."""
+    kwargs: dict = {
+        "cwd": workdir,
+        "env": scrubbed_env(workdir),
+        "start_new_session": True,
+    }
+    if SANDBOX_MODE != "docker":
+        if compile_step:
+            memory_mb = _COMPILE_MEMORY_LIMIT_MB.get(language_key, 1024)
+            file_size = _COMPILE_FILE_SIZE_LIMIT_BYTES
+        else:
+            memory_mb = _MEMORY_LIMIT_MB.get(language_key, 512)
+            file_size = _FILE_SIZE_LIMIT_BYTES
+        kwargs["preexec_fn"] = _make_preexec(cpu_seconds, memory_mb, file_size)
+    return kwargs
+
+
+def kill_process_group(pid: int) -> None:
+    """SIGKILL the child's whole process group (it is a session leader
+    via start_new_session, so pgid == pid). Falls back to killing just
+    the child if the group is already gone."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def signal_error(returncode: int | None) -> dict | None:
+    """Structured error entry for death-by-signal (segfault etc.), where
+    stderr is usually empty. None for normal exits."""
+    if returncode is None or returncode >= 0:
+        return None
+    sig = -returncode
+    try:
+        name = signal.Signals(sig).name
+    except ValueError:
+        name = f"signal {sig}"
+    if name == "SIGSEGV":
+        return {"type": "SegmentationFault",
+                "message": "Segmentation fault (SIGSEGV) — invalid memory "
+                           "access (array/pointer).",
+                "line": None, "column": None,
+                "summary": "Segmentation fault — invalid memory access "
+                           "(array/pointer)."}
+    if name == "SIGXCPU":
+        message = "CPU time limit exceeded (SIGXCPU)."
+    elif name == "SIGKILL":
+        message = "Program was killed (SIGKILL) — time or memory limit."
+    elif name == "SIGABRT":
+        message = "Program aborted (SIGABRT)."
+    elif name == "SIGFPE":
+        message = "Arithmetic error (SIGFPE) — e.g. division by zero."
+    else:
+        message = f"Program terminated by signal {name}."
+    return {"type": "RuntimeError", "message": message,
+            "line": None, "column": None,
+            "summary": "The program crashed while running."}
 
 
 @dataclass(frozen=True)
@@ -143,9 +291,10 @@ class JudgeResult:
     language: str = ""
 
 
-def _truncate(data: bytes) -> str:
-    if len(data) > OUTPUT_CAP_BYTES:
-        return data[:OUTPUT_CAP_BYTES].decode("utf-8", "replace") + "\n[output truncated]"
+def _truncate(data: bytes, truncated: bool = False) -> str:
+    if truncated or len(data) > OUTPUT_CAP_BYTES:
+        return (data[:OUTPUT_CAP_BYTES].decode("utf-8", "replace")
+                + "\n[output truncated]")
     return data.decode("utf-8", "replace")
 
 
@@ -160,6 +309,86 @@ def normalize(text: str) -> str:
     return "\n".join(lines)
 
 
+@dataclass
+class _ProcOutcome:
+    returncode: int | None
+    stdout: bytes = b""
+    stderr: bytes = b""
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    timed_out: bool = False
+
+
+def _drain_capped(stream, sink: list[bytes], truncated: list[bool]) -> None:
+    """Read a pipe to EOF keeping at most OUTPUT_CAP_BYTES. Excess is
+    drained and discarded (never buffered), so a program printing
+    gigabytes cannot grow server memory or block on a full pipe."""
+    kept = 0
+    try:
+        while True:
+            chunk = stream.read1(65536) if hasattr(stream, "read1") \
+                else stream.read(65536)
+            if not chunk:
+                break
+            if kept < OUTPUT_CAP_BYTES:
+                piece = chunk[:OUTPUT_CAP_BYTES - kept]
+                sink.append(piece)
+                kept += len(piece)
+                if len(piece) < len(chunk):
+                    truncated[0] = True
+            else:
+                truncated[0] = True
+    except (OSError, ValueError):
+        pass
+
+
+def _run_capped(cmd: list[str], *, stdin_data: bytes, timeout: float,
+                **popen_kwargs) -> _ProcOutcome:
+    """subprocess.run replacement with capped capture, scrubbed-env /
+    rlimit kwargs supplied by the caller, and process-group kill on
+    timeout (children spawned by the program die with it)."""
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, **popen_kwargs)
+    out_sink: list[bytes] = []
+    err_sink: list[bytes] = []
+    out_trunc, err_trunc = [False], [False]
+    readers = [
+        threading.Thread(target=_drain_capped,
+                         args=(proc.stdout, out_sink, out_trunc), daemon=True),
+        threading.Thread(target=_drain_capped,
+                         args=(proc.stderr, err_sink, err_trunc), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    def _feed_stdin() -> None:
+        try:
+            if stdin_data:
+                proc.stdin.write(stdin_data)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    feeder = threading.Thread(target=_feed_stdin, daemon=True)
+    feeder.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_process_group(proc.pid)
+        proc.wait()
+    for reader in readers:
+        reader.join(timeout=5)
+    feeder.join(timeout=1)
+    return _ProcOutcome(
+        returncode=proc.returncode,
+        stdout=b"".join(out_sink), stderr=b"".join(err_sink),
+        stdout_truncated=out_trunc[0], stderr_truncated=err_trunc[0],
+        timed_out=timed_out)
+
+
 class _Prepared:
     """A compiled/ready program in a temp dir, reusable across test cases."""
 
@@ -172,44 +401,53 @@ class _Prepared:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(code)
         if language.compile_cmd:
-            try:
-                proc = subprocess.run(
-                    list(language.compile_cmd), cwd=self.workdir,
-                    capture_output=True, timeout=COMPILE_TIMEOUT_SECONDS,
-                )
-                if proc.returncode != 0:
-                    self.compile_error = _truncate(proc.stderr or proc.stdout)
-            except subprocess.TimeoutExpired:
+            outcome = _run_capped(
+                sandbox_wrap(list(language.compile_cmd), self.workdir),
+                stdin_data=b"", timeout=COMPILE_TIMEOUT_SECONDS,
+                **sandbox_kwargs(language.key, self.workdir,
+                                 cpu_seconds=int(COMPILE_TIMEOUT_SECONDS) + 5,
+                                 compile_step=True))
+            if outcome.timed_out:
                 self.compile_error = "Compilation timed out."
+            elif outcome.returncode != 0:
+                self.compile_error = _truncate(
+                    outcome.stderr or outcome.stdout,
+                    outcome.stderr_truncated or outcome.stdout_truncated)
 
     def run(self, stdin: str, time_limit: float | None = None) -> RunResult:
         limit = time_limit if time_limit is not None else TIME_LIMIT_SECONDS
         start = time.perf_counter()
-        try:
-            proc = subprocess.run(
-                sandbox_wrap(list(self.language.run_cmd), self.workdir),
-                cwd=self.workdir,
-                input=stdin.encode("utf-8"), capture_output=True,
-                timeout=limit,
-            )
-        except subprocess.TimeoutExpired as exc:
+        outcome = _run_capped(
+            sandbox_wrap(list(self.language.run_cmd), self.workdir),
+            stdin_data=stdin.encode("utf-8"), timeout=limit,
+            **sandbox_kwargs(self.language.key, self.workdir,
+                             cpu_seconds=int(math.ceil(limit)) + 1))
+        runtime_ms = int((time.perf_counter() - start) * 1000)
+        if outcome.timed_out:
             return RunResult(
-                status="tle", stdout=_truncate(exc.stdout or b""),
-                stderr=_truncate(exc.stderr or b""),
+                status="tle",
+                stdout=_truncate(outcome.stdout, outcome.stdout_truncated),
+                stderr=_truncate(outcome.stderr, outcome.stderr_truncated),
                 runtime_ms=int(limit * 1000),
                 message=f"Exceeded {limit:g}s time limit.",
             )
-        runtime_ms = int((time.perf_counter() - start) * 1000)
         peak_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        if proc.returncode != 0:
-            stderr_text = _truncate(proc.stderr)
-            return RunResult(status="runtime_error", stdout=_truncate(proc.stdout),
-                             stderr=stderr_text, runtime_ms=runtime_ms, memory_kb=int(peak_kb),
-                             errors=error_parser.parse_errors(
-                                 self.language.key, stderr_text))
-        return RunResult(status="ok", stdout=_truncate(proc.stdout),
-                         stderr=_truncate(proc.stderr), runtime_ms=runtime_ms,
-                         memory_kb=int(peak_kb))
+        stdout = _truncate(outcome.stdout, outcome.stdout_truncated)
+        stderr_text = _truncate(outcome.stderr, outcome.stderr_truncated)
+        if outcome.returncode != 0:
+            errors = error_parser.parse_errors(self.language.key, stderr_text)
+            sig_error = signal_error(outcome.returncode)
+            if sig_error is not None:
+                if not errors:
+                    errors = [sig_error]
+                if sig_error["message"] not in stderr_text:
+                    stderr_text = (stderr_text.rstrip() + "\n"
+                                   + sig_error["message"]).strip()
+            return RunResult(status="runtime_error", stdout=stdout,
+                             stderr=stderr_text, runtime_ms=runtime_ms,
+                             memory_kb=int(peak_kb), errors=errors)
+        return RunResult(status="ok", stdout=stdout, stderr=stderr_text,
+                         runtime_ms=runtime_ms, memory_kb=int(peak_kb))
 
     def close(self) -> None:
         self._tmp.cleanup()
@@ -250,6 +488,19 @@ def run_custom(language_key: str, code: str, stdin: str,
         prepared.close()
 
 
+# Python syntax problems are compile-time failures, not runtime ones:
+# the program never started. Mapped to a Compile Error verdict in
+# judge() (run_custom keeps status="runtime_error" with the structured
+# SyntaxError entry, as before).
+PYTHON_SYNTAX_ERROR_TYPES = {"SyntaxError", "IndentationError", "TabError"}
+
+
+def is_python_syntax_error(language_key: str, errors: list) -> bool:
+    return language_key == "python" and any(
+        isinstance(e, dict) and e.get("type") in PYTHON_SYNTAX_ERROR_TYPES
+        for e in errors)
+
+
 def judge(language_key: str, code: str, tests: list[dict],
           reveal_count: int = 0,
           time_limit: float | None = None) -> JudgeResult:
@@ -274,6 +525,7 @@ def judge(language_key: str, code: str, tests: list[dict],
     total_runtime = 0
     peak_memory_kb = None
     verdict = "Accepted"
+    syntax_errors: list = []
     try:
         for i, test in enumerate(tests):
             run = prepared.run(test["input"], time_limit=time_limit)
@@ -287,7 +539,13 @@ def judge(language_key: str, code: str, tests: list[dict],
                     verdict = "Time Limit Exceeded"
             elif run.status != "ok":
                 status = "runtime_error"
-                if verdict == "Accepted":
+                if is_python_syntax_error(language_key, run.errors):
+                    # A property of the code, not of the (possibly
+                    # hidden) test — safe to surface at top level.
+                    syntax_errors = syntax_errors or run.errors
+                    if verdict == "Accepted":
+                        verdict = "Compile Error"
+                elif verdict == "Accepted":
                     verdict = "Runtime Error"
             elif normalize(run.stdout) == normalize(test["output"]):
                 status = "passed"
@@ -309,7 +567,10 @@ def judge(language_key: str, code: str, tests: list[dict],
 
     if passed == len(tests):
         verdict = "Accepted"
-    first_errors = next((t.errors for t in results if t.errors), [])
+    # Per-test errors are already redacted for hidden tests, so this
+    # only ever surfaces revealed-test errors (plus syntax errors).
+    first_errors = next((t.errors for t in results if t.errors),
+                        syntax_errors)
     return JudgeResult(verdict=verdict, passed=passed, total=len(tests),
                        runtime_ms=total_runtime, memory_kb=peak_memory_kb,
                        tests=results,
