@@ -103,7 +103,7 @@ async function viewCrazyHub() {
   appEl.className = "app";
   appEl.innerHTML = `
   <div class="mode-hero reveal">
-    <div class="page-eyebrow">CodeArena v9 · Liquid Arena</div>
+    <div class="page-eyebrow">CodeArena · Crazy Modes</div>
     <h1>Crazy Modes</h1>
     <p>Normal compiler to har jagah hai. Yahan ghost se race hai, bug hunt hai,
        system tumhara code todne aata hai, aur interviewer Hinglish me sawal

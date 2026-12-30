@@ -122,7 +122,7 @@ function celebrate() {
   document.body.appendChild(c);
   const ctx = c.getContext("2d");
   c.width = innerWidth; c.height = innerHeight;
-  const colors = ["#2ee6a8", "#7dd3fc", "#fbbf24", "#e6ebf2", "#a78bfa"];
+  const colors = ["#5837dd", "#7dd3fc", "#fbbf24", "#e6ebf2", "#a78bfa"];
   const parts = Array.from({ length: 110 }, () => ({
     x: innerWidth / 2 + (Math.random() - .5) * 420, y: innerHeight * .32,
     vx: (Math.random() - .5) * 11, vy: -(4 + Math.random() * 8),
@@ -672,7 +672,7 @@ function initTerminal() {
       cursorBlink: true, convertEol: true, scrollback: 4000,
       theme: currentTheme() === "light-pro"
         ? { background: "#f6f8fa", foreground: "#1f2328", cursor: "#1f2328" }
-        : { background: "#0b0f16", foreground: "#d6deeb", cursor: "#34d399",
+        : { background: "#0a2540", foreground: "#dbe7f5", cursor: "#593ccb",
             selectionBackground: "#264f78" },
     });
     term.open(mountEl);
@@ -1490,7 +1490,7 @@ async function viewLeaderboard() {
     ${board.length ? `<table class="data"><thead><tr><th>Rank</th><th>Solver</th>
       <th>Solved</th><th>Accepted</th><th>Submissions</th><th>Last active</th></tr></thead>
       <tbody>${board.map(e => `<tr ${state.user && e.username === state.user.username
-          ? 'style="background:rgba(52,211,153,.07)"' : ""}>
+          ? 'style="background:rgba(89,60,203,.07)"' : ""}>
         <td class="rank-medal">${e.rank <= 3 ? "#" + e.rank : "#" + e.rank}</td>
         <td><strong>${esc(e.display_name)}</strong>
             <span style="color:var(--faint)">@${esc(e.username)}</span></td>
@@ -2110,7 +2110,7 @@ function contestBoardHtml(board, contest) {
       <span class="muted small">${p.points}</span></th>`).join("")}
     </tr></thead><tbody>
     ${board.map(e => `<tr ${state.user && e.username === state.user.username
-        ? 'style="background:rgba(52,211,153,.07)"' : ""}>
+        ? 'style="background:rgba(89,60,203,.07)"' : ""}>
       <td class="rank-medal">#${e.rank}</td>
       <td><strong>${esc(e.display_name)}</strong>
           <span style="color:var(--faint)">@${esc(e.username)}</span>
@@ -3084,7 +3084,7 @@ async function viewAdminProctorReport(id) {
     <section class="card" style="margin-bottom:18px"><h2>Contestants — flagged first</h2>
     ${students.length ? `<table class="data"><thead><tr><th>Student</th><th>Integrity</th>
       <th>Band</th><th>Episodes</th><th>Problem</th><th>Heartbeat</th><th>Last event</th><th></th></tr></thead><tbody>
-      ${students.map(s => `<tr data-student="${s.user_id}" style="cursor:pointer;${sel && s.user_id === sel.user_id ? "background:rgba(52,211,153,.07)" : ""}">
+      ${students.map(s => `<tr data-student="${s.user_id}" style="cursor:pointer;${sel && s.user_id === sel.user_id ? "background:rgba(89,60,203,.07)" : ""}">
         <td><strong>${esc(s.display_name)}</strong> <span class="muted">@${esc(s.username)}</span>
           <div class="muted small">solved ${s.solved} · similarity flags ${s.similarity_flags}</div></td>
         <td><div class="integrity-meter mini"><div class="integrity-fill ${bandClass(s.band)}"
@@ -3185,7 +3185,7 @@ function applyTheme(name, { silent = false } = {}) {
   if (ws.terminal) {
     try { ws.terminal.options.theme = theme === "light-pro"
       ? { background: "#f6f8fa", foreground: "#1f2328", cursor: "#1f2328" }
-      : { background: "#0b0f16", foreground: "#d6deeb", cursor: "#34d399",
+      : { background: "#0a2540", foreground: "#dbe7f5", cursor: "#593ccb",
           selectionBackground: "#264f78" }; } catch { /* xterm variant */ }
   }
   const topSel = $("#themeSwitcher");
@@ -3202,17 +3202,17 @@ function cycleTheme() {
 function defineMonacoThemes() {
   if (!window.monaco) return;
   const defs = {
-    "codearena-dark": { base: "vs-dark", bg: "#0b0e13", fg: "#d8dde6",
-      line: "#12161e", cursor: "#3ecf9b", kw: "8fd8bd", str: "d8b98a",
+    "codearena-dark": { base: "vs-dark", bg: "#0a2540", fg: "#d8dde6",
+      line: "#123457", cursor: "#a5b4fc", kw: "a5b4fc", str: "d8b98a",
       num: "d9a06b", type: "93b8d8", fn: "a8c8e8", comment: "6b7484" },
     "codearena-midnight": { base: "vs-dark", bg: "#060d1f", fg: "#d7e6ff",
       line: "#0c1a38", cursor: "#38bdf8", kw: "7dd3fc", str: "fde68a",
       num: "f9a8d4", type: "a5b4fc", fn: "93c5fd", comment: "5b729e" },
     "codearena-dracula": { base: "vs-dark", bg: "#282a36", fg: "#f8f8f2",
       line: "#343746", cursor: "#ff79c6", kw: "ff79c6", str: "f1fa8c",
-      num: "bd93f9", type: "8be9fd", fn: "50fa7b", comment: "6272a4" },
+      num: "bd93f9", type: "8be9fd", fn: "7dd3fc", comment: "6272a4" },
     "codearena-light": { base: "vs", bg: "#ffffff", fg: "#1c2735",
-      line: "#eef4fb", cursor: "#0b9d72", kw: "0b7a5c", str: "b45309",
+      line: "#eef4fb", cursor: "#2d1296", kw: "635bff", str: "b45309",
       num: "c2410c", type: "0369a1", fn: "1d4ed8", comment: "8494ab" },
   };
   for (const [name, d] of Object.entries(defs)) {
@@ -3239,11 +3239,11 @@ function defineMonacoThemes() {
         "editorWidget.background": d.bg,
         "editorWidget.border": d.line,
         "editorBracketHighlight.foreground1": "#9aa3b2",
-        "editorBracketHighlight.foreground2": "#7fb8a4",
+        "editorBracketHighlight.foreground2": "#7e6acd",
         "editorBracketHighlight.foreground3": "#93a8c4",
         "editorBracketHighlight.foreground4": "#b8a888",
         "editorBracketHighlight.foreground5": "#9aa3b2",
-        "editorBracketHighlight.foreground6": "#7fb8a4",
+        "editorBracketHighlight.foreground6": "#7e6acd",
       },
     });
   }
@@ -3971,27 +3971,27 @@ async function openShareCard(result, problem) {
   canvas.width = 1200; canvas.height = 630;
   const ctx = canvas.getContext("2d");
   const grad = ctx.createLinearGradient(0, 0, 1200, 630);
-  grad.addColorStop(0, "#07130e"); grad.addColorStop(.55, "#0b1a24");
+  grad.addColorStop(0, "#090614"); grad.addColorStop(.55, "#0b1a24");
   grad.addColorStop(1, "#101a33");
   ctx.fillStyle = grad; ctx.fillRect(0, 0, 1200, 630);
   const glow = ctx.createRadialGradient(1020, 60, 40, 1020, 60, 560);
-  glow.addColorStop(0, "rgba(46,230,168,.38)"); glow.addColorStop(1, "rgba(46,230,168,0)");
+  glow.addColorStop(0, "rgba(88,55,221,.38)"); glow.addColorStop(1, "rgba(88,55,221,0)");
   ctx.fillStyle = glow; ctx.fillRect(0, 0, 1200, 630);
   ctx.fillStyle = "rgba(148,183,255,.13)";
   for (let x = 48; x < 1200; x += 44)
     for (let y = 48; y < 630; y += 44) { ctx.beginPath(); ctx.arc(x, y, 1.6, 0, 7); ctx.fill(); }
-  ctx.strokeStyle = "rgba(46,230,168,.5)"; ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(88,55,221,.5)"; ctx.lineWidth = 2;
   ctx.strokeRect(28, 28, 1144, 574);
-  ctx.fillStyle = "#2ee6a8";
+  ctx.fillStyle = "#5837dd";
   ctx.beginPath(); ctx.roundRect(72, 66, 58, 58, 14); ctx.fill();
-  ctx.fillStyle = "#03231a"; ctx.font = "700 25px 'JetBrains Mono', monospace";
+  ctx.fillStyle = "#0a0521"; ctx.font = "700 25px 'JetBrains Mono', monospace";
   ctx.textAlign = "center"; ctx.fillText("</>", 101, 104);
   ctx.textAlign = "left"; ctx.fillStyle = "#edf2f9";
   ctx.font = "700 34px 'Space Grotesk', sans-serif";
   ctx.fillText("CodeArena", 148, 106);
   ctx.fillStyle = "#8fa3bd"; ctx.font = "600 17px Inter, sans-serif";
   ctx.fillText("PRACTICE · JUDGE · PROVE IT", 148, 132);
-  ctx.fillStyle = "#2ee6a8"; ctx.font = "700 92px 'Space Grotesk', sans-serif";
+  ctx.fillStyle = "#5837dd"; ctx.font = "700 92px 'Space Grotesk', sans-serif";
   ctx.fillText("Accepted", 72, 268);
   ctx.fillStyle = "#edf2f9"; ctx.font = "700 46px 'Space Grotesk', sans-serif";
   const title = problem?.title || "Problem solved";
@@ -4011,7 +4011,7 @@ async function openShareCard(result, problem) {
     const x = 72 + i * 268;
     ctx.fillStyle = "rgba(18,26,40,.78)";
     ctx.beginPath(); ctx.roundRect(x, 428, 244, 104, 16); ctx.fill();
-    ctx.strokeStyle = "rgba(46,230,168,.35)"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = "rgba(88,55,221,.35)"; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = "#ffffff"; ctx.font = "700 34px 'Space Grotesk', sans-serif";
     ctx.fillText(String(big), x + 24, 478);
     ctx.fillStyle = "#8fa3bd"; ctx.font = "700 15px Inter, sans-serif";
