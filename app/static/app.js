@@ -259,6 +259,7 @@ async function viewHome() {
     </a>` : ""}
 
   <div id="homeV6"></div>
+  <div id="homeCrazy"></div>
 
   <div class="stat-grid">
     <div class="stat-card reveal"><div class="num" data-count="${problems.length}">0</div>
@@ -312,6 +313,7 @@ async function viewHome() {
   </div>`;
   animateCounts(appEl);
   loadHomeV6();
+  if (window.CrazyModes) CrazyModes.homeSection();
   // Animated hero terminal: types a real judge session, loops.
   const term = $("#heroTerm");
   if (term) {
@@ -4403,7 +4405,8 @@ async function viewBattleArena(id) {
 /* ---------------- router ---------------- */
 function setActiveNav() {
   const hash = location.hash || "#/";
-  const key = hash.startsWith("#/battle") ? "battle"
+  const key = hash.startsWith("#/crazy") || hash.startsWith("#/ghost") || hash.startsWith("#/reverse") || hash.startsWith("#/bug-hunt") || hash.startsWith("#/break") || hash.startsWith("#/visualizer") || hash.startsWith("#/interview") || hash.startsWith("#/weakness") || hash.startsWith("#/certificate") || hash.startsWith("#/classroom") || hash.startsWith("#/translate") || hash.startsWith("#/replay") || hash.startsWith("#/tournament") || hash.startsWith("#/generator") ? "crazy"
+    : hash.startsWith("#/battle") ? "battle"
     : hash.startsWith("#/admin") ? "admin"
     : hash.startsWith("#/contest") ? "contests"
     : hash.startsWith("#/study-plans") ? "plans"
@@ -4442,6 +4445,7 @@ async function route() {
     else if (editMatch) await viewAdminProblemForm(editMatch[1]);
     else if (hash === "#/admin/import") await viewAdminImport();
     else if (hash === "#/admin/users") await viewAdminUsers();
+    else if (window.CrazyModes && await CrazyModes.route(hash)) { /* v7 modes */ }
     else {
       appEl.innerHTML = `<div class="empty-state"><h1>404</h1>
         <p>That page is not in the arena.</p>

@@ -243,6 +243,96 @@ CREATE TABLE IF NOT EXISTS battle_players (
 );
 CREATE INDEX IF NOT EXISTS idx_battles_code ON battles(code);
 CREATE INDEX IF NOT EXISTS idx_battle_players_user ON battle_players(user_id);
+
+-- v7 crazy modes ----------------------------------------------------------
+-- Ghost race recordings: progress events [{t_ms, passed}] per run; replayed
+-- as the ghost timeline. Counts only, never test data or code of others.
+CREATE TABLE IF NOT EXISTS ghost_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    events_json TEXT NOT NULL DEFAULT '[]',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ghost_runs ON ghost_runs(problem_id, accepted, duration_ms);
+-- Generic score ledger for crazy modes (bug hunt, golf, interview, ...).
+CREATE TABLE IF NOT EXISTS crazy_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL,
+    challenge TEXT NOT NULL DEFAULT '',
+    score REAL NOT NULL DEFAULT 0,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_crazy_scores ON crazy_scores(user_id, mode, created_at DESC);
+-- Verified skill certificates (proctored contest pass, QR verify page).
+CREATE TABLE IF NOT EXISTS certificates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    contest_id INTEGER REFERENCES contests(id) ON DELETE SET NULL,
+    contest_title TEXT NOT NULL DEFAULT '',
+    integrity_score REAL NOT NULL DEFAULT 0,
+    solved INTEGER NOT NULL DEFAULT 0,
+    payload_hash TEXT NOT NULL,
+    issued_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Classroom live mode: teacher room + student members with live progress.
+CREATE TABLE IF NOT EXISTS classrooms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'Classroom',
+    problem_id INTEGER REFERENCES problems(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'live' CHECK (status IN ('live','ended')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS classroom_members (
+    classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    passed INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT '',
+    submissions INTEGER NOT NULL DEFAULT 0,
+    last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (classroom_id, user_id)
+);
+-- Tournament: 8-player knockout bracket over battle-style judging.
+CREATE TABLE IF NOT EXISTS tournaments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    host_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'Arena Cup',
+    status TEXT NOT NULL DEFAULT 'waiting'
+        CHECK (status IN ('waiting','active','finished')),
+    champion_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS tournament_players (
+    tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    seed INTEGER NOT NULL DEFAULT 0,
+    eliminated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tournament_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS tournament_matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    round INTEGER NOT NULL DEFAULT 1,
+    slot INTEGER NOT NULL DEFAULT 0,
+    problem_id INTEGER REFERENCES problems(id) ON DELETE SET NULL,
+    player_a INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    player_b INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    winner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    passed_a INTEGER NOT NULL DEFAULT 0,
+    passed_b INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'waiting'
+        CHECK (status IN ('waiting','active','finished')),
+    UNIQUE (tournament_id, round, slot)
+);
 """
 
 

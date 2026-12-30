@@ -12,6 +12,25 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
+**v7 Crazy Modes + Glassmorphism UI:** frosted-glass interface over a
+living gradient mesh (editor stays solid for readability), plus thirteen
+practice modes — Ghost Race (race your recorded past best / anonymized top
+solver), Reverse Engineering + Code Golf (mystery-rule inference tested on
+unseen inputs, shortest-code scoring vs par), Bug Hunt (28 machine-verified
+injected-bug challenges), Break My Code (reference-verified edge-case
+attacks with counterexamples), Algorithm Visualizer Arena (bubble/quick/
+merge sort, binary search, BFS/DFS/Dijkstra with live counters), Hinglish
+Interview Simulator (phased mock interview + scorecard), Weakness Radar
+(topic strength + 7-day personal plan), Verified Skill Certificate
+(proctored-contest pass → QR-verifiable, SHA-256 tamper-evident certificate
+with public verify page), Classroom Live (teacher room, live student grid,
+stuck detection), Code Translate (Python ↔ C++/Java, line-mapped, run-
+verified), Submission Replay (submission-history frames), 8-player
+Tournament knockout bracket, and a Problem Generator (template-generated,
+reference-verified before publishing). Hidden tests never appear in the
+student UI; help modes are practice-only; contest proctoring stays fixed
+always-on.
+
 **v5 Integrity Engine:** always-on contest proctoring (see below).
 
 **v6 practice layer (backend):** visual Python dry-run, static code

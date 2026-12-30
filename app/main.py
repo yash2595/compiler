@@ -41,6 +41,8 @@ from . import platform as platform_mod
 from . import security as security_mod
 from . import streaming
 from . import v6 as v6_mod
+from . import crazy as crazy_mod
+from . import crazy2 as crazy2_mod
 from .problems import STARTERS
 from .seed import seed
 
@@ -60,12 +62,14 @@ async def lifespan(_app: FastAPI):
 # development keeps them. Evaluated once at startup, like the routes.
 _PRODUCTION = security_mod.is_production()
 app = FastAPI(
-    title="CodeArena Judge API", version="6.0.0", lifespan=lifespan,
+    title="CodeArena Judge API", version="7.0.0", lifespan=lifespan,
     docs_url=None if _PRODUCTION else "/docs",
     redoc_url=None if _PRODUCTION else "/redoc",
     openapi_url=None if _PRODUCTION else "/openapi.json")
 app.include_router(platform_mod.router)
 app.include_router(v6_mod.router)
+app.include_router(crazy_mod.router)
+app.include_router(crazy2_mod.router)
 
 
 @app.middleware("http")
@@ -270,7 +274,7 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "6.0.0",
+    return {"status": "ok", "service": "codearena-judge", "version": "7.0.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),
@@ -283,7 +287,7 @@ def health() -> dict:
                          "similarity-flags", "rating",
                          "visual-dry-run", "code-analyzer",
                          "hinglish-mentor", "daily-problem", "xp-levels",
-                         "activity-feed", "1v1-battles"],
+                         "activity-feed", "1v1-battles","ghost-race","reverse-golf","bug-hunt","break-my-code","visualizer-arena","interview-simulator","weakness-radar","verified-certificate","classroom-live","code-translate","submission-replay","tournament","problem-generator","glassmorphism-ui"],
             "limits": {"max_concurrent_per_user": streaming.MAX_CONCURRENT_PER_USER,
                        "rate_limit_per_minute": streaming.RATE_LIMIT_PER_MINUTE}}
 
