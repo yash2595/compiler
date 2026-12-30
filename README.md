@@ -12,9 +12,13 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
-**v8 Premium Glassmorphism:** refined frosted-glass interface — deep
-charcoal-navy, one muted teal aurora, single emerald accent, Inter
-typography, generous spacing (editor stays solid for readability).
+**v9 Liquid Arena Glass:** bold creative glassmorphism — deep ink-teal
+scene with floating glass orbs/shards and mouse parallax, specular-rim
+liquid glass material with chromatic fringe, huge overlapping display
+typography (outline / solid / emerald), tilted live terminal with floating
+glass chips, bento Crazy-Modes grid with tilt + light-tracking cards,
+liquid gloss-sweep buttons and a floating dock nav with sliding pill.
+Editor stays solid dark for readability.
 **v7 Crazy Modes:** thirteen
 practice modes — Ghost Race (race your recorded past best / anonymized top
 solver), Reverse Engineering + Code Golf (mystery-rule inference tested on

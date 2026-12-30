@@ -8,10 +8,11 @@
 <meta name="description" content="CodeArena is a professional online judge: ghost race, bug hunt, break-my-code, algorithm visualizer, interview simulator, weakness radar, verified certificates, classroom live, tournaments and five languages.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%232fbf8f%27/%3E%3Ctext x=%2716%27 y=%2721%27 font-size=%2713%27 font-family=%27monospace%27 font-weight=%27bold%27 text-anchor=%27middle%27 fill=%27%2305231a%27%3E%26lt;/%26gt;%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/vendor/xterm/xterm.min.css">
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/glass.css">
+<link rel="stylesheet" href="/static/liquid.css">
 <script>try{var t=localStorage.getItem("ca-theme");
 if(t==="dark")t="arena-dark"; if(t==="light")t="light-pro";
 document.documentElement.dataset.theme=
@@ -19,6 +20,7 @@ document.documentElement.dataset.theme=
 }catch(e){document.documentElement.dataset.theme="arena-dark";}</script>
 </head>
 <body>
+<div class="liquid-scene" aria-hidden="true"><div class="caustics"></div><div class="orb orb-1"></div><div class="orb orb-2"></div><div class="orb orb-3"></div><div class="orb orb-4"></div><div class="shard shard-1"></div><div class="shard shard-2"></div><div class="shard shard-3"></div></div>
 <header class="topbar">
   <a class="brand" href="#/">
     <span class="brand-mark">&lt;/&gt;</span>
@@ -65,5 +67,6 @@ window.MonacoEnvironment = { getWorker: () => new Worker(URL.createObjectURL(
 <script src="/static/vendor/monaco/vs/loader.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/modes.js"></script>
+<script src="/static/liquid.js"></script>
 </body>
 </html>

@@ -223,7 +223,7 @@ async function viewHome() {
     <div class="hero-glow" aria-hidden="true"></div>
     <div class="hero-copy">
       <div class="hero-eyebrow"><span class="pulse-dot"></span> Live judge · ${problems.length} problems · 5 languages</div>
-      <h1>Practice. Submit.<br><em>Prove it.</em></h1>
+      <h1><span class="w w-outline">Practice.</span><span class="w w-solid">Submit.</span><em>Prove it.</em></h1>
       <p>Paste code in any language — CodeArena detects it, runs it live in a
          real terminal, visualizes every step with Dry Run, and judges every
          submission on the server. Battle a friend 1v1, chase the daily
@@ -242,11 +242,16 @@ async function viewHome() {
         <span>${icon("check", 14)} Press Ctrl+K anywhere</span>
       </div>
     </div>
+    <div class="hero-terminal-wrap">
+      <span class="hero-chip chip-a"><span class="dot-live"></span>Accepted · 42 ms</span>
+      <span class="hero-chip chip-b">Ghost Race · live</span>
+      <span class="hero-chip chip-c hero-chip-amber">Integrity 98 · Clean</span>
     <div class="hero-terminal" aria-hidden="true">
       <div class="term-head"><span class="term-dots"><i></i><i></i><i></i></span>
         <span class="term-title">codearena — judge terminal</span>
         <span class="term-live">LIVE</span></div>
       <div class="term-body" id="heroTerm"></div>
+    </div>
     </div>
   </section>
 

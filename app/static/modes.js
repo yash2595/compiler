@@ -1,5 +1,5 @@
 "use strict";
-/* CodeArena v8 Crazy Modes — ghost race, reverse+golf, bug hunt,
+/* CodeArena v9 Crazy Modes — ghost race, reverse+golf, bug hunt,
    break-my-code, visualizer, interview, weakness radar, certificate,
    classroom, translate, replay, tournament, generator. */
 
@@ -90,7 +90,8 @@ function resultBanner(html, ok) {
 function modeCardsHtml(limit) {
   return `<div class="mode-grid">${MODES.slice(0, limit || MODES.length)
     .map((m, i) => `
-    <a class="mode-card reveal" href="${m.route}" style="animation-delay:${i * 45}ms">
+    <a class="mode-card reveal ${i % 7 === 0 ? "bento-wide" : i % 7 === 3 ? "bento-tall" : ""}" href="${m.route}" style="animation-delay:${i * 45}ms">
+      <span class="mode-num" aria-hidden="true">${String(i + 1).padStart(2, "0")}</span>
       <span class="mode-card-icon">${icon(m.icon, 22)}</span>
       <strong>${esc(m.name)}</strong>
       <span class="mode-card-tag">${esc(m.tag)}</span>
@@ -102,7 +103,7 @@ async function viewCrazyHub() {
   appEl.className = "app";
   appEl.innerHTML = `
   <div class="mode-hero reveal">
-    <div class="page-eyebrow">CodeArena v8</div>
+    <div class="page-eyebrow">CodeArena v9 · Liquid Arena</div>
     <h1>Crazy Modes</h1>
     <p>Normal compiler to har jagah hai. Yahan ghost se race hai, bug hunt hai,
        system tumhara code todne aata hai, aur interviewer Hinglish me sawal
