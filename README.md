@@ -12,6 +12,22 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
+**v11 Compiler Core Studio:** the workspace gains a Studio tab with a
+real Python debugger (gutter breakpoints, continue/step-over/step-in,
+watch table, call stack), time-travel execution scrubbing with a
+variable-change timeline, live AST flowchart, data-structure detection
+(list/dict/set/linked-list/tree/graph visuals) with a stack/heap memory
+map, Hinglish line-by-line explain + code review + algorithm
+fingerprint + lint markers, ask-your-code questions answered from trace
+evidence, two-solution performance benchmark on generated large inputs,
+multi-file Python projects (run/save/load), share links + embed page,
+GitHub public-file import, solution export, execution-movie HTML export,
+and Monaco IntelliSense (snippets, keywords, user symbols, hover docs).
+Debugger/trace/flowchart/inspect are Python-only and say so in the UI;
+explain/review/fingerprint are rule-based (Gemini only optionally
+enhances the suggestion when GEMINI_API_KEY is configured).
+**v10.2 Syntax palette:** Stripe-classy gradient + frosted glass UI in
+compiler syntax colors (navy/electric-blue/cyan/violet).
 **v9 Liquid Arena Glass:** bold creative glassmorphism — deep ink-teal
 scene with floating glass orbs/shards and mouse parallax, specular-rim
 liquid glass material with chromatic fringe, huge overlapping display

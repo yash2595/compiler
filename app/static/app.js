@@ -595,10 +595,11 @@ function initEditor(initialCode, language, onChange) {
       minimap: { enabled: false }, automaticLayout: true,
       scrollBeyondLastLine: false, padding: { top: 14 },
       tabSize: ws.settings.tabSize, wordWrap: "on",
-      renderLineHighlight: "all", smoothScrolling: true,
+      renderLineHighlight: "all", smoothScrolling: true, glyphMargin: true,
       cursorBlinking: "smooth", bracketPairColorization: { enabled: true },
     });
     fallback.hidden = true;
+    if (window.CoreStudio) CoreStudio.onEditorReady(state.editor);
     state.editor.onDidChangeModelContent(() => onChange(state.editor.getValue()));
     state.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
       () => $("#runBtn")?.click());
@@ -880,13 +881,14 @@ async function stopExecution() {
 }
 function switchBottomTab(name) {
   $$("[data-btab]").forEach(t => t.classList.toggle("active", t.dataset.btab === name));
-  ["tests", "terminal", "result", "dry", "subs"].forEach(n => {
+  ["tests", "terminal", "result", "dry", "subs", "studio"].forEach(n => {
     const el = $(`#tab-${n}`); if (el) el.hidden = n !== name;
   });
   if (name === "terminal" && ws.terminal) ws.terminal.focus();
   const panel = $("#bottomPanel");
   if (panel) panel.classList.toggle("dry-open", name === "dry");
   if (name !== "dry") dryStop();
+  if (window.CoreStudio) CoreStudio.onBottomTab(name);
 }
 
 async function startExecution(mode, problem) {
@@ -1154,6 +1156,7 @@ async function viewProblem(slug) {
           <button class="tab" data-btab="result">Result</button>
           <button class="tab" data-btab="dry">Dry Run</button>
           <button class="tab" data-btab="subs">Submissions</button>
+          <button class="tab" data-btab="studio">Studio</button>
           <span class="toolbar-spacer"></span>
           <span class="shortcut-hint">Ctrl+Enter run · Ctrl+Shift+Enter submit</span>
         </div>
@@ -1177,6 +1180,7 @@ async function viewProblem(slug) {
         <div class="bottom-body" id="tab-dry" hidden></div>
         <div class="bottom-body" id="tab-subs" hidden>
           <div class="empty-state">Loading submissions…</div></div>
+        <div class="bottom-body core-studio-body" id="tab-studio" hidden></div>
       </div>
     </section>
   </div>`;
@@ -1207,6 +1211,7 @@ async function viewProblem(slug) {
     }, 350);
   };
   initEditor(initialCode, ws.detected || initialLang, onCodeChange);
+  if (window.CoreStudio) CoreStudio.mount(problem);
   $("#fallbackEditor").addEventListener("input", ev => onCodeChange(ev.target.value));
   $("#fallbackEditor").addEventListener("keydown", ev => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
@@ -4434,6 +4439,8 @@ async function route() {
   try {
     if (hash === "#/" || hash === "#") await viewHome();
     else if (hash === "#/problems") await viewProblems();
+    else if (hash.match(/^#\/share\/(.+)$/) && window.CoreStudio)
+      await CoreStudio.viewShare(decodeURIComponent(hash.match(/^#\/share\/(.+)$/)[1]));
     else if (problemMatch) await viewProblem(decodeURIComponent(problemMatch[1]));
     else if (hash === "#/login") viewAuth("login");
     else if (hash === "#/register") viewAuth("register");

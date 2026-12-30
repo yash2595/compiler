@@ -333,6 +333,29 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
         CHECK (status IN ('waiting','active','finished')),
     UNIQUE (tournament_id, round, slot)
 );
+
+-- v11 core layer ----------------------------------------------------------
+-- Multi-file projects: files_json is [{name, content}, ...], owner-only.
+CREATE TABLE IF NOT EXISTS core_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    entry TEXT NOT NULL,
+    files_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_core_projects_user
+    ON core_projects(user_id, updated_at DESC);
+-- Share links: id is an unguessable random token, read is public.
+CREATE TABLE IF NOT EXISTS core_shares (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'python',
+    title TEXT NOT NULL DEFAULT 'Untitled snippet',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
