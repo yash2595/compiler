@@ -211,6 +211,38 @@ CREATE TABLE IF NOT EXISTS proctor_messages (
     seen_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- v6 practice layer -------------------------------------------------------
+-- 1v1 battles: host creates (waiting), guest joins by code (active,
+-- started_at/ends_at set), first Accepted submission wins; on expiry
+-- the higher passed-count wins, equal counts are a draw (winner_id
+-- NULL). battle_players.passed is a count only — hidden test data
+-- never leaves the server. Times are UTC 'YYYY-MM-DD HH:MM:SS'.
+CREATE TABLE IF NOT EXISTS battles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    host_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    guest_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'waiting'
+        CHECK (status IN ('waiting', 'active', 'finished')),
+    duration_sec INTEGER NOT NULL DEFAULT 600,
+    started_at TEXT,
+    ends_at TEXT,
+    winner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS battle_players (
+    battle_id INTEGER NOT NULL REFERENCES battles(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    passed INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT '',
+    submissions INTEGER NOT NULL DEFAULT 0,
+    finished_at TEXT,
+    PRIMARY KEY (battle_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_battles_code ON battles(code);
+CREATE INDEX IF NOT EXISTS idx_battle_players_user ON battle_players(user_id);
 """
 
 

@@ -14,6 +14,10 @@ and a server-to-server judge API so the platform can be integrated into
 
 **v5 Integrity Engine:** always-on contest proctoring (see below).
 
+**v6 practice layer (backend):** visual Python dry-run, static code
+analyzer, Hinglish graduated mentor hints, daily problem, XP/levels,
+activity feed and 1v1 battles (see "Practice API (v6)" below).
+
 **v4 platform layer:** 60-problem bank (50 new original problems, every
 expected output verified by running reference solutions), contest mode with
 server-side time enforcement, editorial/hints, discussion with upvotes and
@@ -209,6 +213,10 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
 | `app/pdf_import.py` | Template parser, error reporting, sample PDF generation |
 | `app/seed.py` | Idempotent seeding: demo accounts + 60 problems + plans + demo contests |
 | `app/platform.py` | v4 platform: contests/rating, editorial/hints, discussion, percentile, study plans, similarity, analytics |
+| `app/v6.py` | v6 practice router: dry-run, analyzer, mentor, daily, XP, activity, 1v1 battles |
+| `app/tracer.py` | Visual dry-run: sandboxed `sys.settrace` runner, step/locals/stack capture |
+| `app/analyzer.py` | Static complexity + quality analysis (AST for Python, heuristic estimate otherwise) |
+| `app/mentor.py` | Hinglish graduated hints (rule-based; optional Gemini with honest fallback) |
 | `app/security.py` | Production-mode check, batch-judge + failed-login rate/concurrency limiters, CSV formula-injection escaping |
 | `app/bank.py` | 50 original bank problems with verified tests, editorials, hints |
 | `app/editorials.py` | Editorials/hints for the original 10 problems |
@@ -226,13 +234,19 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
 - `test_cases(id, problem_id, input, expected_output, is_visible, sort_order)`
 - `submissions(id, user_id, problem_id, language, code, verdict, passed,
   total, runtime_ms, memory_kb, source, contest_id, created_at)` — `source`
-  is `web`, `api` (MyLAT) or `contest`.
+  is `web`, `api` (MyLAT), `contest` or `battle`.
 - v4 tables: `editorials`, `hints`, `hint_unlocks`, `discussion_posts`,
   `discussion_votes`, `contests`, `contest_problems`,
   `contest_participants`, `study_plans`, `study_plan_items`,
   `similarity_flags`, `rating_history`; `users.rating` (default 1500),
   `problems.company_tags_json`. Migrations apply automatically to
   pre-v4 databases.
+- v6 tables: `battles(id, code UNIQUE, problem_id, host_id, guest_id,
+  status, duration_sec, started_at, ends_at, winner_id, created_at)` and
+  `battle_players(battle_id, user_id, passed, verdict, submissions,
+  finished_at)` — `passed` is a count only; hidden test data is never
+  stored in or returned from battle rows. Created automatically by
+  `init_db()` on existing databases (no migration step needed).
 
 ### Auth and roles
 
@@ -356,6 +370,8 @@ Copy `.env.example` and export what you need:
 | `CODEARENA_LOGIN_RATE_LIMIT` | Max failed logins per IP per minute (default 10) |
 | `CODEARENA_SANDBOX` | `subprocess` (default) or `docker` per-run containers |
 | `CODEARENA_SANDBOX_IMAGE` / `_MEMORY` / `_CPUS` | Sandbox image and limits |
+| `GEMINI_API_KEY` | Optional: enables Gemini mentor hints (rule-based fallback on any failure; never required) |
+| `GEMINI_MODEL` | Optional Gemini model override for mentor hints (default `gemini-2.0-flash`) |
 
 ## Tests
 
@@ -364,7 +380,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests/ -q
 ```
 
-**130 tests** (129 passing + 1 Java-toolchain test skipped on machines
+**161 tests** (160 passing + 1 Java-toolchain test skipped on machines
 without a JDK) cover judge verdicts in Python/JavaScript/C++/C, hidden-test
 redaction, auth flows, role enforcement, admin problem CRUD with
 publish/unpublish, submission persistence, profile/leaderboard stats, the
@@ -383,7 +399,11 @@ severity/locking, admin report), and **security regressions**
 (`tests/test_security_fixes.py`: env scrubbing, process-group kill,
 rlimits, hidden-test stderr streaming, freeze/unpublished/upcoming/draft
 visibility, rate + concurrency limits, output-flood caps, production
-docs/cookie/headers, CSV formula injection).
+docs/cookie/headers, CSV formula injection), **and the v6 practice
+layer** (`tests/test_v6.py`: tracer steps/stack/exception/step-cap/
+timeout-partial-trace, analyzer complexity cases, mentor levels with no
+solution code and Gemini fallback, daily determinism/rotation, XP math,
+battle lifecycle/expiry/rematch, hidden-test non-leakage in battles).
 
 ### Streaming / detection API
 
@@ -417,6 +437,35 @@ return the detection result alongside structured `errors`.
 | `GET /api/profile/extras` | Heatmap, badges, topics, rating |
 | `GET /api/admin/analytics` · `GET /api/admin/submissions.csv` | Analytics + export |
 | `GET /api/admin/similarity-flags` | Plagiarism flags |
+
+### Practice API (v6)
+
+Practice help only — contests stay locked/proctored exactly as in v5, and
+hidden tests never appear in any v6 response (battle judging runs with
+`reveal_count=0`; only the passed **count** is returned). All endpoints
+require login except `GET /api/daily` and `GET /api/activity`.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/dry-run` | `{code, stdin, problem_slug, language}` → visual trace (Python only, else 422): up to 600 steps `{i, line, event, func, locals, stack, stdout_so_far}`, plus `truncated`, `error`, `output`, `exit_ok`. Sandboxed subprocess (scrubbed env, rlimits, process-group kill), 5s timeout, partial steps returned on timeout. Rate-limited like the judge. |
+| `POST /api/analyze` | `{code, language, problem_slug}` → estimated time/space complexity with `reasoning`, loop depth, recursion, patterns, data structures, quality score 0–100 + suggestions, plus `editorial_complexity` and a `comparison` note. Python via AST; other languages are an honest heuristic estimate (`confidence: "low"`). |
+| `POST /api/mentor` | `{code, language, problem_slug, verdict, error_type, error_message, failing, level}` → Hinglish graduated hint (levels 1–3, never the solution/code) with honest `source`: `"rules"`, or `"gemini"` only when `GEMINI_API_KEY` is set and the call succeeds. |
+| `GET /api/daily` | Deterministic daily problem (SHA-256 of the UTC date over published slugs): `{date, problem, solved_by_me, xp_reward: 50}`. Public; `solved_by_me` is false when logged out. |
+| `GET /api/me/xp` | XP recomputed from submissions/battles (no stored counter): first Accepted per problem Easy 100 / Medium 200 / Hard 350, +50 per distinct date the daily problem was accepted that date, +150 per battle win, current-streak bonus 10/day capped at 300. Levels 1–10 (Novice → CodeArena God) with `next_level_xp` and `progress_pct`. |
+| `GET /api/activity?limit=15` | Recent Accepted submissions (username/display name, problem, difficulty, time). Public, limit clamped to 50. |
+| `POST /api/battles` | `{problem_slug?, duration_sec}` → create a waiting battle with a 6-character join code (random published problem if slug omitted; duration clamped 120–1800s). |
+| `POST /api/battles/join` | `{code}` → join as guest; battle goes active and the clock starts. 404 unknown code, 409 own/full/finished battle. |
+| `GET /api/battles/{id}` | Battle state for the two players (403 for anyone else); auto-finishes past `ends_at` (Accepted first, else more passed, else draw). |
+| `POST /api/battles/{id}/submit` | `{code, language}` → judged on visible + hidden tests, returns `{battle, result: {verdict, passed, runtime_ms}}` only. First Accepted wins immediately. Recorded as a normal submission (`source='battle'`), so XP/activity/solved state include it. |
+| `POST /api/battles/{id}/rematch` | Finished battle + participant → new waiting battle, same problem/duration, caller hosts. |
+
+Honest limits: dry-run is Python-only and traces at most 600 steps (the
+program itself still runs to completion/timeout, so `output` is real);
+analyzer complexity is a static estimate, not a proof; mentor hints are
+rule-based unless a Gemini key is configured; battle state is
+request/response only (no websocket push — clients poll
+`GET /api/battles/{id}`); XP's streak component reflects the current
+streak, so it can go down when a streak breaks.
 
 ## Roadmap
 

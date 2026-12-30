@@ -95,6 +95,21 @@ const ICONS = {
   flame:'<path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-.5-1.8S16 10 16 13a4.5 4.5 0 0 1-9 0c0-4 4-6 5-10z"/>',
   target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>',
   layers:'<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
+  swords:'<path d="M4 4l11 11M20 4L9 15"/><path d="M4 4h5M4 4v5M20 4h-5M20 4v5"/><path d="M14 14l6 6M10 14l-6 6"/><path d="M17 13l4 4M7 13l-4 4"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  palette:'<circle cx="12" cy="12" r="9"/><circle cx="8.5" cy="10" r="1.1" fill="currentColor"/><circle cx="12" cy="7.5" r="1.1" fill="currentColor"/><circle cx="15.5" cy="10" r="1.1" fill="currentColor"/><path d="M12 21c4 0 2-4 5-4h1a3 3 0 0 0 3-3"/>',
+  pause:'<path d="M8 5v14M16 5v14"/>',
+  prev:'<path d="M6 5v14M19 5l-10 7 10 7V5z"/>',
+  next:'<path d="M18 5v14M5 5l10 7-10 7V5z"/>',
+  chevR:'<path d="M9 5l7 7-7 7"/>',
+  share:'<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
+  copy:'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  download:'<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/>',
+  x:'<path d="M5 5l14 14M19 5L5 19"/>',
+  spark:'<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
+  gauge:'<path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4.5-5.5"/><path d="M2.5 19h19"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5.2a3.5 3.5 0 0 1 0 6.1M18.5 14.9c1.9.8 3 2.6 3 5.1"/>',
 };
 function icon(name, size = 18) {
   return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
@@ -210,18 +225,21 @@ async function viewHome() {
       <div class="hero-eyebrow"><span class="pulse-dot"></span> Live judge · ${problems.length} problems · 5 languages</div>
       <h1>Practice. Submit.<br><em>Prove it.</em></h1>
       <p>Paste code in any language — CodeArena detects it, runs it live in a
-         real terminal, and judges every submission on the server.
-         No setup. No excuses. Every verdict is earned.</p>
+         real terminal, visualizes every step with Dry Run, and judges every
+         submission on the server. Battle a friend 1v1, chase the daily
+         challenge, level up your XP. No setup. No excuses.</p>
       <div class="hero-actions">
         <a class="btn btn-primary btn-lg" href="#/problems">${icon("play", 16)} Start solving</a>
+        <a class="btn btn-lg" href="#/battle">${icon("swords", 16)} Battle 1v1</a>
         ${state.user
           ? `<a class="btn btn-lg" href="#/contests">${icon("trophy", 16)} Enter a contest</a>`
           : `<a class="btn btn-lg" href="#/register">Create free account</a>`}
       </div>
       <div class="hero-trust">
-        <span>${icon("check", 14)} Auto language detection</span>
-        <span>${icon("check", 14)} Live streaming terminal</span>
-        <span>${icon("check", 14)} Contests with rating</span>
+        <span>${icon("check", 14)} Visual dry-run player</span>
+        <span>${icon("check", 14)} Hinglish mentor hints</span>
+        <span>${icon("check", 14)} Daily challenge + XP</span>
+        <span>${icon("check", 14)} Press Ctrl+K anywhere</span>
       </div>
     </div>
     <div class="hero-terminal" aria-hidden="true">
@@ -239,6 +257,8 @@ async function viewHome() {
           : "Starting soon — register your spot"}</small></span>
       <span class="cb-cta">${liveContest.status === "running" ? "Join contest" : "View contest"} →</span>
     </a>` : ""}
+
+  <div id="homeV6"></div>
 
   <div class="stat-grid">
     <div class="stat-card reveal"><div class="num" data-count="${problems.length}">0</div>
@@ -262,6 +282,12 @@ async function viewHome() {
       "Paste Python, C++, Java, JavaScript or C — the judge recognises the language from your code and switches highlighting instantly. Zero configuration.")}
     ${feat("chart", "Progress that shows",
       "Runtime percentile, streaks, heatmap, badges, contest rating and a live leaderboard — your practice, measured like a sport.")}
+    ${feat("play", "Visual Dry Run",
+      "Press Visualize and watch Python execute line by line — arrays as animated boxes, variables flashing as they change, call stack and output growing in real time. Scrub the timeline like a video.")}
+    ${feat("swords", "Battle mode",
+      "Create a room, share the code, race a friend on the same problem with a live clock. Opponent progress updates every two seconds — first Accepted wins.")}
+    ${feat("spark", "Hinglish Mentor + Analyzer",
+      "Stuck? Mentor hints in Hinglish, level by level, without giving away the solution. Every run also gets a complexity and code-quality analysis against the editorial.")}
   </div>
 
   <div class="grid-2">
@@ -285,6 +311,7 @@ async function viewHome() {
     </section>
   </div>`;
   animateCounts(appEl);
+  loadHomeV6();
   // Animated hero terminal: types a real judge session, loops.
   const term = $("#heroTerm");
   if (term) {
@@ -536,15 +563,14 @@ function effectiveLanguage() {
 }
 
 function applyEditorSettings() {
-  document.body.classList.toggle("light-theme", ws.settings.theme === "light");
   if (state.editor && window.monaco) {
     state.editor.updateOptions({ fontSize: ws.settings.fontSize,
       tabSize: ws.settings.tabSize });
-    monaco.editor.setTheme(ws.settings.theme === "light" ? "vs" : "codearena-dark");
   }
   const fb = $("#fallbackEditor");
   if (fb) { fb.style.fontSize = ws.settings.fontSize + "px"; }
   localStorage.setItem("ca-editor-settings", JSON.stringify(ws.settings));
+  applyTheme(currentTheme(), { silent: true });
 }
 
 function initEditor(initialCode, language, onChange) {
@@ -552,36 +578,11 @@ function initEditor(initialCode, language, onChange) {
   fallback.value = initialCode;
   const mount = () => {
     if (!window.monaco) { fallback.hidden = false; return; }
-    monaco.editor.defineTheme("codearena-dark", {
-      base: "vs-dark", inherit: true,
-      rules: [
-        { token: "comment", foreground: "66738a", fontStyle: "italic" },
-        { token: "keyword", foreground: "7ee2c0" },
-        { token: "string", foreground: "e8c07d" },
-        { token: "number", foreground: "f0a35e" },
-        { token: "type", foreground: "7dd3fc" },
-        { token: "function", foreground: "a5d6ff" },
-        { token: "variable", foreground: "d6deeb" },
-        { token: "operator", foreground: "89ddff" },
-      ],
-      colors: {
-        "editor.background": "#0a0f18",
-        "editor.foreground": "#d6deeb",
-        "editorLineNumber.foreground": "#3d4a61",
-        "editorLineNumber.activeForeground": "#98a4b5",
-        "editor.lineHighlightBackground": "#101a2a",
-        "editor.lineHighlightBorder": "#16233a",
-        "editorCursor.foreground": "#2fbf8f",
-        "editor.selectionBackground": "#264f78",
-        "editorIndentGuide.background1": "#1a222e",
-        "editorWidget.background": "#12171f",
-        "editorWidget.border": "#232c3a",
-      },
-    });
+    defineMonacoThemes();
     state.editor = monaco.editor.create($("#monacoEditor"), {
       value: initialCode,
       language: MONACO_LANG[language] || "plaintext",
-      theme: ws.settings.theme === "light" ? "vs" : "codearena-dark",
+      theme: monacoThemeName(currentTheme()),
       fontFamily: "'JetBrains Mono', Consolas, monospace",
       fontSize: ws.settings.fontSize, lineHeight: 21,
       minimap: { enabled: false }, automaticLayout: true,
@@ -662,7 +663,7 @@ function initTerminal() {
     const term = new Terminal({
       fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 13,
       cursorBlink: true, convertEol: true, scrollback: 4000,
-      theme: ws.settings.theme === "light"
+      theme: currentTheme() === "light-pro"
         ? { background: "#f6f8fa", foreground: "#1f2328", cursor: "#1f2328" }
         : { background: "#0b0f16", foreground: "#d6deeb", cursor: "#34d399",
             selectionBackground: "#264f78" },
@@ -826,10 +827,33 @@ function renderResult(result, mode) {
     </div>
     ${errorsHtml(result.errors)}
     ${percentileHtml(result.percentile)}
+    <div class="result-actions">
+      ${accepted && mode === "submit"
+        ? `<button class="btn btn-primary" id="shareCardBtn">${icon("share", 15)} Share card</button>` : ""}
+      <button class="btn" id="analyzeBtn2">${icon("gauge", 15)} Analyze complexity</button>
+    </div>
+    <div id="analyzerSlot"></div>
+    <div class="mentor-slot"></div>
     <p class="muted small">Full output is in the Terminal tab.
     Per-test detail is in the Test Cases tab.</p>`;
   wireErrorJumps(box);
-  if (accepted && mode === "submit") celebrate();
+  const problem = state.currentProblem;
+  const sig = `${problem?.slug}|${verdict}|${result.runtime_ms}|${(result.errors || []).length}`;
+  if (ws._resultSig !== sig) {
+    ws._resultSig = sig;
+    ws.mentorLevel = 0; ws.mentorHints = []; ws.mentorMax = 3;
+  }
+  ws.lastResult = result; ws.lastMode = mode;
+  if (problem) renderMentorPanels(problem);
+  const shareBtn = $("#shareCardBtn");
+  if (shareBtn) shareBtn.onclick = () => openShareCard(result, problem);
+  const anBtn = $("#analyzeBtn2");
+  if (anBtn) anBtn.onclick = () => analyzeCode(problem, { force: true });
+  if (mode === "tests" || mode === "submit") analyzeCode(problem);
+  if (accepted && mode === "submit") {
+    celebrate();
+    setTimeout(() => fetchXp(), 900);  // let XP award land, then level-up check
+  }
 }
 
 /* ---------- execution streaming ---------- */
@@ -849,10 +873,13 @@ async function stopExecution() {
 }
 function switchBottomTab(name) {
   $$("[data-btab]").forEach(t => t.classList.toggle("active", t.dataset.btab === name));
-  ["tests", "terminal", "result", "subs"].forEach(n => {
+  ["tests", "terminal", "result", "dry", "subs"].forEach(n => {
     const el = $(`#tab-${n}`); if (el) el.hidden = n !== name;
   });
   if (name === "terminal" && ws.terminal) ws.terminal.focus();
+  const panel = $("#bottomPanel");
+  if (panel) panel.classList.toggle("dry-open", name === "dry");
+  if (name !== "dry") dryStop();
 }
 
 async function startExecution(mode, problem) {
@@ -997,6 +1024,10 @@ async function viewProblem(slug) {
   ws.customTests = JSON.parse(
     localStorage.getItem(`ca-custom-tests:${slug}`) || "[]");
   ws.testStates = {};
+  ws.lastResult = null; ws._resultSig = null;
+  ws.mentorLevel = 0; ws.mentorHints = []; ws.mentorMax = 3;
+  ws._analyzeKey = null; ws._analyzeHtml = null;
+  dryStop(); dry.steps = []; dry.loaded = false; dry.stdin = null; dry.idx = 0;
   const starter = lang => problem.starter_code?.[lang] || "";
   const initialLang = ws.mode === "auto" ? ws.manualLanguage : ws.manualLanguage;
   const saved = localStorage.getItem(codeStorageKey(slug, initialLang));
@@ -1032,6 +1063,7 @@ async function viewProblem(slug) {
         <button class="tab" data-ptab="hints">Hints</button>
         <button class="tab" data-ptab="editorial">Editorial</button>
         <button class="tab" data-ptab="discussion">Discussion</button>
+        <button class="tab" data-ptab="mentor">Mentor</button>
         <button class="tab" data-ptab="subs">Submissions</button>
       </div>
       <div class="pane-body" id="ptab-desc">
@@ -1063,6 +1095,11 @@ async function viewProblem(slug) {
         <div class="empty-state">Loading editorial…</div></div>
       <div class="pane-body" id="ptab-discussion" hidden>
         <div class="empty-state">Loading discussion…</div></div>
+      <div class="pane-body" id="ptab-mentor" hidden>
+        <div class="mentor-slot"></div>
+        <p class="muted small">Run your code first — the mentor reads your
+        verdict and the failing test case, then hints in Hinglish, level by
+        level. Pehle socho, phir hint lo.</p></div>
       <div class="pane-body" id="ptab-subs" hidden>
         <div class="empty-state">Loading submissions…</div></div>
     </section>
@@ -1074,6 +1111,7 @@ async function viewProblem(slug) {
         <select id="languageSelect" aria-label="Language">${langOptions}</select>
         <span id="detectPill" class="detect-pill waiting"></span>
         <span class="toolbar-spacer"></span>
+        <button class="icon-btn" id="analyzeBtn" title="Analyze complexity">${icon("gauge", 14)} Analyze</button>
         <button class="icon-btn" id="formatBtn" title="Format code">Format</button>
         <button class="icon-btn" id="resetCode" title="Reset to starter code">Reset</button>
         <div class="settings-wrap">
@@ -1087,10 +1125,7 @@ async function viewProblem(slug) {
                 ${[2, 4, 8].map(n => `<option ${n === ws.settings.tabSize ? "selected" : ""}>${n}</option>`).join("")}
               </select></label>
             <label>Theme
-              <select id="themeSelect">
-                <option value="dark" ${ws.settings.theme === "dark" ? "selected" : ""}>Dark</option>
-                <option value="light" ${ws.settings.theme === "light" ? "selected" : ""}>Light</option>
-              </select></label>
+              <select id="themeSelect">${themeOptionsHtml(currentTheme())}</select></label>
           </div>
         </div>
         <button class="icon-btn" id="fullscreenBtn" title="Fullscreen workspace">⛶</button>
@@ -1110,6 +1145,7 @@ async function viewProblem(slug) {
           <button class="tab active" data-btab="tests">Test Cases</button>
           <button class="tab" data-btab="terminal">Terminal</button>
           <button class="tab" data-btab="result">Result</button>
+          <button class="tab" data-btab="dry">Dry Run</button>
           <button class="tab" data-btab="subs">Submissions</button>
           <span class="toolbar-spacer"></span>
           <span class="shortcut-hint">Ctrl+Enter run · Ctrl+Shift+Enter submit</span>
@@ -1131,6 +1167,7 @@ async function viewProblem(slug) {
             <strong>Your verdict will appear here</strong>
             <span>Run the test cases, or Submit when you are confident.</span></div>
         </div>
+        <div class="bottom-body" id="tab-dry" hidden></div>
         <div class="bottom-body" id="tab-subs" hidden>
           <div class="empty-state">Loading submissions…</div></div>
       </div>
@@ -1140,6 +1177,8 @@ async function viewProblem(slug) {
   state.editor = null;
   applyEditorSettings();
   renderTestPanel(problem);
+  renderDryPanel(problem);
+  renderMentorPanels(problem);
   initTerminal();
   updateDetectionPill();
 
@@ -1153,6 +1192,7 @@ async function viewProblem(slug) {
       if (d.language && d.language !== ws.detected) {
         ws.detected = d.language; ws.confidence = d.confidence;
         setEditorLanguage(d.language);
+        if (!dry.loaded) renderDryPanel(problem);
       } else if (d.language) {
         ws.confidence = d.confidence;
       }
@@ -1192,7 +1232,7 @@ async function viewProblem(slug) {
   }
   $$("[data-ptab]").forEach(tab => tab.onclick = () => {
     $$("[data-ptab]").forEach(t => t.classList.toggle("active", t === tab));
-    ["desc", "hints", "editorial", "discussion", "subs"].forEach(name => {
+    ["desc", "hints", "editorial", "discussion", "mentor", "subs"].forEach(name => {
       const el = $("#ptab-" + name);
       if (el) el.hidden = tab.dataset.ptab !== name;
     });
@@ -1226,6 +1266,7 @@ async function viewProblem(slug) {
     }
     localStorage.setItem("ca-language-mode", ws.mode);
     updateDetectionPill();
+    renderDryPanel(problem);
   };
   $("#resetCode").onclick = () => {
     const lang = effectiveLanguage();
@@ -1254,9 +1295,7 @@ async function viewProblem(slug) {
   $("#tabSizeSelect").onchange = ev => {
     ws.settings.tabSize = Number(ev.target.value); applyEditorSettings();
   };
-  $("#themeSelect").onchange = ev => {
-    ws.settings.theme = ev.target.value; applyEditorSettings(); initTerminal();
-  };
+  $("#themeSelect").onchange = ev => applyTheme(ev.target.value);
   $("#fullscreenBtn").onclick = () => {
     const el = $("#workspaceV3");
     if (document.fullscreenElement) document.exitFullscreen();
@@ -1305,6 +1344,15 @@ async function viewProblem(slug) {
   });
 
   /* run actions */
+  $("#analyzeBtn").onclick = () => {
+    switchBottomTab("result");
+    if (!$("#analyzerSlot")) {
+      $("#tab-result").innerHTML = `<div id="analyzerSlot"></div>
+        <div class="mentor-slot"></div>`;
+      renderMentorPanels(problem);
+    }
+    analyzeCode(problem, { force: true });
+  };
   $("#runBtn").onclick = () => startExecution("tests", problem);
   $("#submitBtn").onclick = () => startExecution("submit", problem);
   $("#customRunBtn").onclick = () => startExecution("custom", problem);
@@ -1317,9 +1365,10 @@ async function viewProfile() {
   appEl.className = "app";
   if (!requireLogin("#/profile")) return;
   loading("Loading profile…");
-  let p, extras = null;
-  try { [p, extras] = await Promise.all([
-    api("/api/profile/me"), api("/api/profile/extras").catch(() => null)]); }
+  let p, extras = null, xp = null;
+  try { [p, extras, xp] = await Promise.all([
+    api("/api/profile/me"), api("/api/profile/extras").catch(() => null),
+    fetchXp()]); }
   catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
   const bar = (label, solved, total, color) => `
     <div style="margin-bottom:16px">
@@ -1343,6 +1392,7 @@ async function viewProfile() {
       <div style="color:var(--muted);font-size:13px">problems solved</div>
     </div>
   </section>
+  <div class="profile-xp">${xpCardHtml(xp)}</div>
   <div class="stat-grid">
     <div class="stat-card"><div class="num">${p.submissions_total}</div><div class="label">Total submissions</div></div>
     <div class="stat-card"><div class="num">${p.acceptance_rate === null ? "—" : p.acceptance_rate + "%"}</div><div class="label">Acceptance rate</div></div>
@@ -3089,10 +3139,1272 @@ async function viewAdminProctorReport(id) {
   }, 5000);
 }
 
+
+/* ================= v6: dry-run, analyzer, mentor, battles,
+   daily/XP, command palette, themes, share cards ================= */
+
+const THEMES = [
+  { id: "arena-dark", label: "Arena Dark", monaco: "codearena-dark" },
+  { id: "midnight-blue", label: "Midnight Blue", monaco: "codearena-midnight" },
+  { id: "neon-dracula", label: "Neon Dracula", monaco: "codearena-dracula" },
+  { id: "light-pro", label: "Light Pro", monaco: "codearena-light" },
+];
+function normalizeTheme(name) {
+  if (name === "dark") return "arena-dark";
+  if (name === "light") return "light-pro";
+  return THEMES.some(t => t.id === name) ? name : "arena-dark";
+}
+function currentTheme() {
+  return normalizeTheme(localStorage.getItem("ca-theme") ||
+    ws.settings.theme || "arena-dark");
+}
+function monacoThemeName(name) {
+  return (THEMES.find(t => t.id === normalizeTheme(name)) || THEMES[0]).monaco;
+}
+function applyTheme(name, { silent = false } = {}) {
+  const theme = normalizeTheme(name);
+  document.documentElement.dataset.theme = theme;
+  document.body.classList.toggle("light-theme", theme === "light-pro");
+  localStorage.setItem("ca-theme", theme);
+  ws.settings.theme = theme;
+  localStorage.setItem("ca-editor-settings", JSON.stringify(ws.settings));
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = { "arena-dark": "#07090d", "midnight-blue": "#050914",
+    "neon-dracula": "#211d2e", "light-pro": "#eef1f6" }[theme];
+  if (state.editor && window.monaco) {
+    defineMonacoThemes();
+    monaco.editor.setTheme(monacoThemeName(theme));
+  }
+  if (ws.terminal) {
+    try { ws.terminal.options.theme = theme === "light-pro"
+      ? { background: "#f6f8fa", foreground: "#1f2328", cursor: "#1f2328" }
+      : { background: "#0b0f16", foreground: "#d6deeb", cursor: "#34d399",
+          selectionBackground: "#264f78" }; } catch { /* xterm variant */ }
+  }
+  const topSel = $("#themeSwitcher");
+  if (topSel) topSel.value = theme;
+  const setSel = $("#themeSelect");
+  if (setSel) setSel.value = theme;
+  if (!silent) toast(`Theme: ${THEMES.find(t => t.id === theme).label}`);
+  return theme;
+}
+function cycleTheme() {
+  const idx = THEMES.findIndex(t => t.id === currentTheme());
+  return applyTheme(THEMES[(idx + 1) % THEMES.length].id);
+}
+function defineMonacoThemes() {
+  if (!window.monaco) return;
+  const defs = {
+    "codearena-dark": { base: "vs-dark", bg: "#0a0f18", fg: "#d6deeb",
+      line: "#101a2a", cursor: "#2fbf8f", kw: "7ee2c0", str: "e8c07d",
+      num: "f0a35e", type: "7dd3fc", fn: "a5d6ff", comment: "66738a" },
+    "codearena-midnight": { base: "vs-dark", bg: "#060d1f", fg: "#d7e6ff",
+      line: "#0c1a38", cursor: "#38bdf8", kw: "7dd3fc", str: "fde68a",
+      num: "f9a8d4", type: "a5b4fc", fn: "93c5fd", comment: "5b729e" },
+    "codearena-dracula": { base: "vs-dark", bg: "#282a36", fg: "#f8f8f2",
+      line: "#343746", cursor: "#ff79c6", kw: "ff79c6", str: "f1fa8c",
+      num: "bd93f9", type: "8be9fd", fn: "50fa7b", comment: "6272a4" },
+    "codearena-light": { base: "vs", bg: "#ffffff", fg: "#1c2735",
+      line: "#eef4fb", cursor: "#0b9d72", kw: "0b7a5c", str: "b45309",
+      num: "c2410c", type: "0369a1", fn: "1d4ed8", comment: "8494ab" },
+  };
+  for (const [name, d] of Object.entries(defs)) {
+    monaco.editor.defineTheme(name, {
+      base: d.base, inherit: true,
+      rules: [
+        { token: "comment", foreground: d.comment, fontStyle: "italic" },
+        { token: "keyword", foreground: d.kw },
+        { token: "string", foreground: d.str },
+        { token: "number", foreground: d.num },
+        { token: "type", foreground: d.type },
+        { token: "function", foreground: d.fn },
+        { token: "variable", foreground: d.fg.replace("#", "") },
+        { token: "operator", foreground: d.kw },
+      ],
+      colors: {
+        "editor.background": d.bg, "editor.foreground": d.fg,
+        "editorLineNumber.foreground": "#" + d.comment,
+        "editorLineNumber.activeForeground": d.fg,
+        "editor.lineHighlightBackground": d.line,
+        "editor.lineHighlightBorder": d.line,
+        "editorCursor.foreground": d.cursor,
+        "editor.selectionBackground": d.base === "vs" ? "#bfe3ff" : "#264f78",
+        "editorWidget.background": d.bg,
+        "editorWidget.border": d.line,
+      },
+    });
+  }
+}
+function themeOptionsHtml(selected) {
+  return THEMES.map(t =>
+    `<option value="${t.id}" ${t.id === selected ? "selected" : ""}>${t.label}</option>`
+  ).join("");
+}
+function initTopbarV6() {
+  const sel = $("#themeSwitcher");
+  if (sel) {
+    sel.innerHTML = themeOptionsHtml(currentTheme());
+    sel.onchange = () => applyTheme(sel.value);
+  }
+  const pal = $("#paletteBtn");
+  if (pal) pal.onclick = () => openPalette();
+  applyTheme(currentTheme(), { silent: true });
+}
+
+/* ---------- generic modal ---------- */
+function openModal(html, cls = "") {
+  closeModal();
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  wrap.id = "caModal";
+  wrap.innerHTML = `<div class="modal-card ${cls}" role="dialog" aria-modal="true">
+    <button class="modal-close" aria-label="Close">${icon("x", 17)}</button>${html}</div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener("mousedown", ev => { if (ev.target === wrap) closeModal(); });
+  wrap.querySelector(".modal-close").onclick = closeModal;
+  requestAnimationFrame(() => wrap.classList.add("open"));
+  return wrap;
+}
+function closeModal() { $("#caModal")?.remove(); }
+document.addEventListener("keydown", ev => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault(); ev.stopPropagation();
+    if ($("#paletteOverlay")) closePalette(); else openPalette();
+  } else if (ev.key === "Escape") {
+    closePalette(); closeModal();
+  }
+}, true);
+
+/* ---------- XP / daily / activity ---------- */
+function relTime(s) {
+  if (!s) return "";
+  const iso = /[TZ]/.test(s) ? s : s.replace(" ", "T") + "Z";
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!isFinite(ms) || ms < 0) return fmtDate(s);
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+function xpRingHtml(xp, size = 92) {
+  const pct = Math.max(0, Math.min(100, Number(xp.progress_pct) || 0));
+  const r = 40, circ = 2 * Math.PI * r;
+  return `<div class="xp-ring-wrap" style="--xp-size:${size}px">
+    <svg class="xp-ring" viewBox="0 0 96 96">
+      <circle cx="48" cy="48" r="${r}" class="xp-ring-track"/>
+      <circle cx="48" cy="48" r="${r}" class="xp-ring-fill"
+        stroke-dasharray="${(pct / 100 * circ).toFixed(1)} ${circ.toFixed(1)}"/>
+    </svg>
+    <span class="xp-ring-center"><strong>${esc(xp.level ?? 1)}</strong><small>LEVEL</small></span>
+  </div>`;
+}
+function xpCardHtml(xp) {
+  if (!xp) return `<section class="card xp-card reveal">
+    <div class="xp-card-main">
+      <span class="feature-icon">${icon("bolt", 22)}</span>
+      <div><div class="page-eyebrow">Your XP</div>
+      <h2>Level up as you solve</h2>
+      <p class="muted">Every Accepted, daily challenge and battle win earns XP.
+      Log in to start your climb.</p></div>
+    </div><a class="btn btn-primary" href="#/login">Log in to earn XP</a></section>`;
+  const breakdown = xp.breakdown && typeof xp.breakdown === "object"
+    ? Object.entries(xp.breakdown).filter(([, v]) => Number(v) > 0).slice(0, 4)
+    : [];
+  return `<section class="card xp-card reveal">
+    ${xpRingHtml(xp)}
+    <div class="xp-card-main">
+      <div class="page-eyebrow">Level ${esc(xp.level)} · ${esc(xp.title || "Coder")}</div>
+      <h2>${Number(xp.xp || 0).toLocaleString()} XP</h2>
+      <div class="progress-track xp-track"><div class="progress-fill"
+        style="width:${Math.max(0, Math.min(100, Number(xp.progress_pct) || 0))}%"></div></div>
+      <p class="muted small">${xp.next_level_xp != null
+        ? `${Math.max(0, Number(xp.next_level_xp) - Number(xp.xp || 0)).toLocaleString()} XP to Level ${Number(xp.level) + 1}`
+        : "Top level reached — legend status."}
+        ${breakdown.length ? " · " + breakdown.map(([k, v]) =>
+          `${esc(String(k).replace(/_/g, " "))} ${esc(v)}`).join(" · ") : ""}</p>
+    </div>
+    <div class="xp-streak">${icon("flame", 30)}<strong>${esc(xp.streak_days ?? 0)}</strong>
+      <small>day streak</small></div>
+  </section>`;
+}
+function checkLevelUp(xp) {
+  if (!xp || xp.level == null) return;
+  ws._xp = xp;
+  const prev = Number(localStorage.getItem("ca-xp-level") || 0);
+  localStorage.setItem("ca-xp-level", String(xp.level));
+  if (prev && Number(xp.level) > prev) {
+    celebrate();
+    const el = openModal(`<div class="levelup">
+      <div class="levelup-orb">${icon("trophy", 44)}</div>
+      <div class="page-eyebrow">Level up</div>
+      <h2>Level ${esc(xp.level)} — ${esc(xp.title || "Coder")}</h2>
+      <p class="muted">Badhai ho! ${Number(xp.xp || 0).toLocaleString()} XP ho gaya.
+      Aise hi chalte raho.</p>
+      <button class="btn btn-primary btn-lg" id="levelUpOk">Keep solving</button>
+    </div>`, "modal-sm");
+    el.querySelector("#levelUpOk").onclick = closeModal;
+  }
+}
+async function fetchXp({ check = true } = {}) {
+  if (!state.user) return null;
+  try {
+    const xp = await api("/api/me/xp");
+    if (check) checkLevelUp(xp); else ws._xp = xp;
+    return xp;
+  } catch { return null; }
+}
+function dailyCardHtml(d) {
+  if (!d?.problem) return `<section class="card daily-card reveal">
+    <span class="feature-icon">${icon("calendar", 22)}</span>
+    <div><div class="page-eyebrow">Daily challenge</div>
+    <h2>Today's challenge is warming up</h2>
+    <p class="muted">Check back in a moment — a fresh problem drops every day.</p></div>
+    <a class="btn" href="#/problems">Browse problems</a></section>`;
+  const p = d.problem;
+  return `<section class="card daily-card reveal">
+    <span class="feature-icon daily-icon">${icon("calendar", 22)}</span>
+    <div class="daily-main">
+      <div class="page-eyebrow">Daily challenge · ${esc(d.date || "today")}</div>
+      <h2>${esc(p.title)}</h2>
+      <div class="daily-meta">${badge(p.difficulty)}
+        ${(p.tags || []).slice(0, 3).map(t =>
+          `<span class="badge badge-tag">${esc(t)}</span>`).join("")}
+        <span class="badge badge-xp">${icon("bolt", 12)} +${esc(d.xp_reward ?? 50)} XP</span>
+        ${d.solved_by_me ? '<span class="badge badge-visible">Solved today</span>' : ""}
+      </div>
+    </div>
+    <a class="btn ${d.solved_by_me ? "" : "btn-primary"}" href="#/problem/${esc(p.slug)}">
+      ${d.solved_by_me ? "Review solution" : "Solve today's challenge"}</a>
+  </section>`;
+}
+const activitySeen = new Set();
+function activityRowsHtml(items) {
+  if (!items?.length) return '<p class="empty-state">No solves yet — be the first name here.</p>';
+  return items.slice(0, 8).map(a => {
+    const key = `${a.username}|${a.problem_slug}|${a.created_at}`;
+    const fresh = !activitySeen.has(key);
+    activitySeen.add(key);
+    return `<a class="activity-row ${fresh ? "activity-new" : ""}"
+        href="#/problem/${esc(a.problem_slug)}">
+      <span class="avatar activity-avatar">${esc((a.display_name || a.username || "?")[0].toUpperCase())}</span>
+      <span class="feat-title">${esc(a.display_name || a.username)}
+        <small>solved ${esc(a.problem_title)}</small></span>
+      ${a.difficulty ? badge(a.difficulty) : ""}
+      <span class="activity-when">${esc(relTime(a.created_at))}</span>
+    </a>`;
+  }).join("");
+}
+async function loadHomeV6() {
+  const slot = $("#homeV6");
+  if (!slot) return;
+  const [daily, xp] = await Promise.all([
+    api("/api/daily").catch(() => null),
+    fetchXp(),
+  ]);
+  if (!document.contains(slot)) return;
+  slot.innerHTML = `
+    <div class="home-v6-grid">
+      <div class="home-v6-stack">${dailyCardHtml(daily)}${xpCardHtml(xp)}</div>
+      <a class="card battle-entry reveal" href="#/battle">
+        <span class="battle-entry-glow" aria-hidden="true"></span>
+        <span class="feature-icon battle-icon">${icon("swords", 24)}</span>
+        <div class="page-eyebrow">Battle mode</div>
+        <h2>1v1. Same problem.<br>First Accepted wins.</h2>
+        <p>Create a room, share the code, and race a friend live —
+           opponent progress updates in real time.</p>
+        <span class="btn btn-primary">Enter the arena ${icon("chevR", 15)}</span>
+      </a>
+    </div>
+    <section class="card activity-card reveal">
+      <div class="section-head activity-head">
+        <h2><span class="pulse-dot"></span> Live in the arena</h2>
+        <a href="#/leaderboard">Leaderboard →</a></div>
+      <div id="activityFeed"><p class="empty-state">Listening for solves…</p></div>
+    </section>`;
+  const feed = $("#activityFeed");
+  const poll = async () => {
+    try {
+      const { activity } = await api("/api/activity");
+      if (document.contains(feed)) feed.innerHTML = activityRowsHtml(activity);
+    } catch {
+      if (document.contains(feed) && !feed.dataset.loaded)
+        feed.innerHTML = '<p class="empty-state">Activity feed will appear here soon.</p>';
+    }
+    if (feed) feed.dataset.loaded = "1";
+  };
+  await poll();
+  const timer = setInterval(() => {
+    if (!document.contains(feed)) { clearInterval(timer); return; }
+    poll();
+  }, 15000);
+}
+
+/* ---------- command palette (Ctrl+K) ---------- */
+let paletteProblems = null;
+let paletteItems = [];
+let paletteIndex = 0;
+function fuzzyScore(query, text) {
+  const q = query.toLowerCase(), t = text.toLowerCase();
+  if (!q) return 1;
+  const at = t.indexOf(q);
+  if (at >= 0) return 100 - at;
+  let qi = 0, score = 0, last = -2;
+  for (let i = 0; i < t.length && qi < q.length; i++) {
+    if (t[i] === q[qi]) { score += i === last + 1 ? 6 : 3; last = i; qi++; }
+  }
+  return qi === q.length ? score : -1;
+}
+async function openPalette() {
+  closePalette();
+  const wrap = document.createElement("div");
+  wrap.className = "palette-backdrop";
+  wrap.id = "paletteOverlay";
+  wrap.innerHTML = `<div class="palette" role="dialog" aria-label="Command palette">
+    <div class="palette-input-row">${icon("search", 19)}
+      <input id="paletteInput" type="text" autocomplete="off" spellcheck="false"
+        placeholder="Search problems, pages, actions…">
+      <kbd>esc</kbd></div>
+    <div class="palette-results" id="paletteResults">
+      <div class="palette-empty">Loading problems…</div></div>
+    <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>enter</kbd> open</span><span><kbd>ctrl</kbd>+<kbd>k</kbd> toggle</span></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  requestAnimationFrame(() => wrap.classList.add("open"));
+  wrap.addEventListener("mousedown", ev => { if (ev.target === wrap) closePalette(); });
+  const input = $("#paletteInput");
+  input.focus();
+  if (!paletteProblems) {
+    try { paletteProblems = (await api("/api/problems")).problems || []; }
+    catch { paletteProblems = []; }
+  }
+  const actions = [
+    { kind: "Action", title: "Daily challenge", hint: "today's problem + XP",
+      icon: "calendar", run: async () => {
+        const d = await api("/api/daily").catch(() => null);
+        location.hash = d?.problem ? `#/problem/${d.problem.slug}` : "#/"; } },
+    { kind: "Action", title: "Battle mode", hint: "1v1 race a friend",
+      icon: "swords", run: () => { location.hash = "#/battle"; } },
+    { kind: "Action", title: "Contests", hint: "rated rounds", icon: "trophy",
+      run: () => { location.hash = "#/contests"; } },
+    { kind: "Action", title: "Cycle theme", hint: THEMES.map(t => t.label).join(" · "),
+      icon: "palette", run: () => cycleTheme() },
+    ...THEMES.map(t => ({ kind: "Theme", title: `Theme: ${t.label}`, hint: "appearance",
+      icon: "palette", run: () => applyTheme(t.id) })),
+    { kind: "Page", title: "Home", hint: "dashboard", icon: "target",
+      run: () => { location.hash = "#/"; } },
+    { kind: "Page", title: "Problems", hint: "full problem set", icon: "layers",
+      run: () => { location.hash = "#/problems"; } },
+    { kind: "Page", title: "Study Plans", hint: "guided tracks", icon: "chart",
+      run: () => { location.hash = "#/study-plans"; } },
+    { kind: "Page", title: "Leaderboard", hint: "top solvers", icon: "trophy",
+      run: () => { location.hash = "#/leaderboard"; } },
+    { kind: "Page", title: "Profile & XP", hint: "level, streak, badges", icon: "flame",
+      run: () => { location.hash = "#/profile"; } },
+  ];
+  const render = () => {
+    const q = input.value.trim();
+    const probItems = (paletteProblems || []).map(p => ({
+      kind: p.difficulty, title: p.title,
+      hint: `${p.slug} · ${(p.tags || []).join(", ")}`, icon: "terminal",
+      run: () => { location.hash = `#/problem/${p.slug}`; },
+    }));
+    paletteItems = [...actions, ...probItems]
+      .map(it => ({ ...it, score: fuzzyScore(q, `${it.title} ${it.hint} ${it.kind}`) }))
+      .filter(it => it.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 12);
+    paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+    $("#paletteResults").innerHTML = paletteItems.length
+      ? paletteItems.map((it, i) => `<button class="palette-row ${i === paletteIndex ? "active" : ""}"
+            data-pal="${i}">
+          <span class="palette-ic">${icon(it.icon, 17)}</span>
+          <span class="palette-text"><strong>${esc(it.title)}</strong>
+            <small>${esc(it.hint)}</small></span>
+          <span class="palette-kind">${esc(it.kind)}</span></button>`).join("")
+      : '<div class="palette-empty">Nothing matches — try another search.</div>';
+    $$("[data-pal]").forEach(row => {
+      row.onmouseenter = () => { paletteIndex = Number(row.dataset.pal); render(); };
+      row.onclick = () => pickPalette(Number(row.dataset.pal));
+    });
+    $(".palette-row.active")?.scrollIntoView({ block: "nearest" });
+  };
+  input.oninput = () => { paletteIndex = 0; render(); };
+  input.onkeydown = ev => {
+    if (ev.key === "ArrowDown") { ev.preventDefault();
+      paletteIndex = Math.min(paletteIndex + 1, paletteItems.length - 1); render(); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault();
+      paletteIndex = Math.max(paletteIndex - 1, 0); render(); }
+    else if (ev.key === "Enter") { ev.preventDefault(); pickPalette(paletteIndex); }
+  };
+  render();
+}
+function pickPalette(i) {
+  const item = paletteItems[i];
+  if (!item) return;
+  closePalette();
+  item.run();
+}
+function closePalette() { $("#paletteOverlay")?.remove(); }
+
+/* ---------- complexity analyzer ---------- */
+function fmtComplexity(v) {
+  if (!v) return "—";
+  if (typeof v === "string") return v;
+  if (typeof v === "object")
+    return v.time && v.space ? `${v.time} · ${v.space}`
+      : v.value || v.complexity || Object.values(v).join(" · ");
+  return String(v);
+}
+function analyzerHtml(a) {
+  const score = Math.max(0, Math.min(100, Number(a.quality_score) || 0));
+  const r = 34, circ = 2 * Math.PI * r;
+  const list = arr => (Array.isArray(arr) ? arr : []).map(x =>
+    `<li>${esc(typeof x === "string" ? x : x.text || x.message || JSON.stringify(x))}</li>`).join("");
+  let comparison = "";
+  if (typeof a.comparison === "string") comparison = a.comparison;
+  else if (a.comparison && typeof a.comparison === "object")
+    comparison = a.comparison.message || a.comparison.verdict ||
+      Object.entries(a.comparison).map(([k, v]) =>
+        `${k.replace(/_/g, " ")}: ${fmtComplexity(v)}`).join(" · ");
+  return `<div class="analyzer-card">
+    <div class="analyzer-head">${icon("gauge", 19)}<strong>Solution analysis</strong>
+      ${a.loop_depth != null ? `<span class="badge badge-tag">loop depth ${esc(a.loop_depth)}</span>` : ""}
+    </div>
+    <div class="analyzer-grid">
+      <div class="complexity-box"><small>Time complexity</small>
+        <strong>${esc(fmtComplexity(a.time_complexity))}</strong></div>
+      <div class="complexity-box"><small>Space complexity</small>
+        <strong>${esc(fmtComplexity(a.space_complexity))}</strong></div>
+      <div class="quality-box">
+        <svg class="quality-ring" viewBox="0 0 84 84">
+          <circle cx="42" cy="42" r="${r}" class="xp-ring-track"/>
+          <circle cx="42" cy="42" r="${r}" class="quality-fill"
+            stroke-dasharray="${(score / 100 * circ).toFixed(1)} ${circ.toFixed(1)}"/>
+        </svg>
+        <span class="quality-center"><strong>${score}</strong><small>quality</small></span>
+      </div>
+    </div>
+    ${a.editorial_complexity ? `<p class="analyzer-compare">
+      Editorial approach: <code>${esc(fmtComplexity(a.editorial_complexity))}</code>
+      ${comparison ? ` — ${esc(comparison)}` : ""}</p>`
+      : comparison ? `<p class="analyzer-compare">${esc(comparison)}</p>` : ""}
+    ${list(a.reasoning) ? `<div class="analyzer-cols">
+      <div><h4>Why this complexity</h4><ul>${list(a.reasoning)}</ul></div>
+      ${list(a.suggestions) ? `<div><h4>Make it stronger</h4><ul>${list(a.suggestions)}</ul></div>` : ""}
+    </div>` : list(a.suggestions)
+      ? `<h4>Make it stronger</h4><ul>${list(a.suggestions)}</ul>` : ""}
+  </div>`;
+}
+async function analyzeCode(problem, { force = false } = {}) {
+  const box = $("#analyzerSlot");
+  if (!box || !problem) return;
+  const code = getCode();
+  const language = effectiveLanguage();
+  const key = `${problem.slug}|${language}|${code}`;
+  if (!force && ws._analyzeKey === key && ws._analyzeHtml) {
+    box.innerHTML = ws._analyzeHtml; return;
+  }
+  box.innerHTML = `<div class="analyzer-card analyzer-loading">
+    <span class="spinner"></span> Analyzing complexity…</div>`;
+  try {
+    const a = await api("/api/analyze", { method: "POST",
+      body: JSON.stringify({ code, language, problem_slug: problem.slug }) });
+    ws._analyzeKey = key;
+    ws._analyzeHtml = analyzerHtml(a);
+    if (document.contains(box)) box.innerHTML = ws._analyzeHtml;
+  } catch (e) {
+    if (document.contains(box)) box.innerHTML = `<div class="analyzer-card">
+      <div class="analyzer-head">${icon("gauge", 18)}<strong>Solution analysis</strong></div>
+      <p class="muted small">Analyzer is unavailable right now (${esc(e.message)}).
+      Your verdict above is unaffected.</p></div>`;
+  }
+}
+
+/* ---------- Hinglish mentor ---------- */
+function mentorFailing(problem) {
+  const visible = problem.visible_tests || [];
+  for (let i = 0; i < visible.length; i++) {
+    const st = ws.testStates[`visible-${i}`];
+    if (st && ["failed", "runtime_error", "tle"].includes(st.status)) {
+      return { input: visible[i].input, expected: visible[i].output,
+               actual: st.actual ?? "" };
+    }
+  }
+  return null;
+}
+function mentorPanelHtml(problem) {
+  const level = ws.mentorLevel || 0;
+  const max = ws.mentorMax || 3;
+  const hints = ws.mentorHints || [];
+  const dots = Array.from({ length: max }, (_, i) =>
+    `<span class="mentor-dot ${i < level ? "on" : ""}"></span>`).join("");
+  return `<div class="mentor-card">
+    <div class="mentor-head">
+      <span class="mentor-avatar">${icon("spark", 20)}</span>
+      <div><strong>Hinglish Mentor</strong>
+        <small>Atke ho? Hint lo, solution nahi — seekhna asli jeet hai.</small></div>
+      <span class="mentor-dots" title="Hint level ${level} of ${max}">${dots}</span>
+    </div>
+    ${hints.map((h, i) => `<div class="mentor-hint">
+        <div class="mentor-hint-head"><span class="badge badge-xp">Level ${esc(h.level ?? i + 1)}</span>
+          <strong>${esc(h.title || "Hint")}</strong>
+          <span class="mentor-source">${/gemini/i.test(h.source || "") ? "Gemini" : "Smart rules"}</span>
+        </div>
+        <div class="mentor-hint-body">${renderMarkdown(h.hint || "")}</div>
+      </div>`).join("")}
+    ${level >= max
+      ? `<p class="muted small">Teeno hints mil gaye — ab code tumhara, jeet bhi tumhari.
+         Dry Run tab me apna logic step-by-step dekho.</p>`
+      : `<button class="btn btn-primary mentor-btn" data-mentor-btn>
+          ${icon("spark", 15)} ${level === 0 ? "Mentor se hint lo"
+            : `Aur hint do — Level ${level + 1}`}</button>`}
+  </div>`;
+}
+function renderMentorPanels(problem) {
+  $$(".mentor-slot").forEach(slot => {
+    slot.innerHTML = mentorPanelHtml(problem);
+    const btn = slot.querySelector("[data-mentor-btn]");
+    if (btn) btn.onclick = () => fetchMentor(problem, btn);
+  });
+}
+async function fetchMentor(problem, btn) {
+  if (!requireLogin("#/problem/" + problem.slug)) return;
+  const nextLevel = Math.min((ws.mentorLevel || 0) + 1, ws.mentorMax || 3);
+  const result = ws.lastResult || {};
+  const err = (result.errors || [])[0] || {};
+  if (btn) { btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Mentor soch raha hai…'; }
+  try {
+    const res = await api("/api/mentor", { method: "POST", body: JSON.stringify({
+      code: getCode(), language: effectiveLanguage(),
+      problem_slug: problem.slug,
+      verdict: result.verdict || null,
+      error_type: err.type || null, error_message: err.message || null,
+      failing: mentorFailing(problem), level: nextLevel }) });
+    ws.mentorLevel = res.level ?? nextLevel;
+    ws.mentorMax = res.max_level ?? ws.mentorMax ?? 3;
+    ws.mentorHints = [...(ws.mentorHints || []), res];
+  } catch (e) {
+    toast(`Mentor abhi available nahi: ${e.message}`, true);
+  }
+  renderMentorPanels(problem);
+}
+
+/* ---------- visual dry run ---------- */
+const dry = { steps: [], idx: 0, playing: false, timer: null, speed: 1,
+              code: "", stdin: null, error: null, output: "", truncated: false,
+              exitOk: null, loaded: false };
+function dryStop() {
+  dry.playing = false;
+  clearInterval(dry.timer); dry.timer = null;
+  const btn = $("#dryPlayBtn");
+  if (btn) btn.innerHTML = icon("play", 17);
+}
+function renderDryPanel(problem) {
+  const box = $("#tab-dry");
+  if (!box) return;
+  const lang = effectiveLanguage();
+  if (dry.stdin === null)
+    dry.stdin = problem.visible_tests?.[0]?.input ?? "";
+  if (lang !== "python") {
+    dryStop();
+    box.innerHTML = `<div class="dry-empty">
+      <span class="feature-icon">${icon("play", 24)}</span>
+      <h3>Visual Dry Run is a Python superpower</h3>
+      <p class="muted">Step through your code line by line — variables, arrays,
+      call stack and output, animated. Switch the editor to Python to use it.
+      Your ${esc(LANG_LABELS[lang] || lang)} code stays saved.</p>
+      <button class="btn btn-primary" id="drySwitchPy">Switch to Python</button>
+    </div>`;
+    $("#drySwitchPy").onclick = () => {
+      const sel = $("#languageSelect");
+      sel.value = "python";
+      sel.dispatchEvent(new Event("change"));
+    };
+    return;
+  }
+  box.innerHTML = `
+    <div class="dry-controls-top">
+      <div class="dry-stdin-wrap">
+        <label for="dryStdin">Input (stdin)</label>
+        <textarea id="dryStdin" class="input dry-stdin" rows="2" spellcheck="false"
+          placeholder="Input for your program…">${esc(dry.stdin)}</textarea>
+      </div>
+      <button class="btn btn-primary btn-lg dry-visualize" id="dryVisualize">
+        ${icon("play", 16)} Visualize</button>
+    </div>
+    <div id="dryStage">${dry.loaded ? "" : `<div class="dry-empty">
+      <span class="feature-icon">${icon("layers", 24)}</span>
+      <h3>See your code think</h3>
+      <p class="muted">Press Visualize and watch every line execute — variables
+      change, arrays fill, functions call and return.</p></div>`}</div>`;
+  $("#dryStdin").oninput = ev => { dry.stdin = ev.target.value; };
+  $("#dryVisualize").onclick = () => runDryRun(problem);
+  if (dry.loaded) renderDryStage();
+}
+async function runDryRun(problem) {
+  if (!requireLogin("#/problem/" + problem.slug)) return;
+  const stage = $("#dryStage");
+  const btn = $("#dryVisualize");
+  dryStop();
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Tracing…';
+  stage.innerHTML = `<div class="dry-empty"><span class="spinner"></span>
+    <p class="muted">Recording every step of your program…</p></div>`;
+  try {
+    const res = await api("/api/dry-run", { method: "POST",
+      body: JSON.stringify({ code: getCode(), stdin: dry.stdin ?? "" }) });
+    dry.steps = res.steps || [];
+    dry.code = getCode();
+    dry.error = res.error || null;
+    dry.output = res.output ?? "";
+    dry.truncated = !!res.truncated;
+    dry.exitOk = res.exit_ok;
+    dry.idx = 0; dry.loaded = true;
+    renderDryStage();
+    if (dry.steps.length > 1) dryPlay();
+  } catch (e) {
+    dry.loaded = false;
+    stage.innerHTML = `<div class="form-error">Dry run failed: ${esc(e.message)}</div>
+      <p class="muted small">Check your code runs, then Visualize again.</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `${icon("play", 16)} Visualize`;
+  }
+}
+function dryPlay() {
+  if (!dry.steps.length) return;
+  if (dry.idx >= dry.steps.length - 1) dry.idx = 0;
+  dryStop();
+  dry.playing = true;
+  const btn = $("#dryPlayBtn");
+  if (btn) btn.innerHTML = icon("pause", 17);
+  dry.timer = setInterval(() => {
+    if (!document.contains($("#dryStage"))) { dryStop(); return; }
+    if (dry.idx >= dry.steps.length - 1) { dryStop(); updateDryStep(); return; }
+    dry.idx++;
+    updateDryStep();
+  }, Math.round(950 / dry.speed));
+}
+function dryScalar(v) {
+  if (v === null || v === undefined) return "None";
+  if (typeof v === "boolean") return v ? "True" : "False";
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return `[${v.map(dryScalar).join(", ")}]`;
+  if (typeof v === "object")
+    return "{" + Object.entries(v).map(([k, x]) => `${k}: ${dryScalar(x)}`).join(", ") + "}";
+  return String(v);
+}
+function dryValueHtml(entry, prevEntry) {
+  const value = entry?.value;
+  const type = entry?.type || "";
+  const prev = prevEntry?.value;
+  if (Array.isArray(value)) {
+    if (!value.length) return '<div class="dry-array"><span class="dry-cell dry-cell-empty">empty</span></div>';
+    return `<div class="dry-array">${value.slice(0, 24).map((v, i) => `
+      <span class="dry-cell-wrap">
+        <span class="dry-cell ${JSON.stringify(prev?.[i]) !== JSON.stringify(v) && prev !== undefined ? "dry-cell-changed" : ""}">${esc(dryScalar(v))}</span>
+        <small>${i}</small></span>`).join("")}
+      ${value.length > 24 ? `<span class="muted small">+${value.length - 24} more</span>` : ""}
+    </div>`;
+  }
+  if (typeof value === "string" && (type === "str" || value.length > 1)) {
+    if (!value) return '<div class="dry-array"><span class="dry-cell dry-cell-empty">""</span></div>';
+    return `<div class="dry-array dry-chars">${[...value].slice(0, 32).map((ch, i) => `
+      <span class="dry-cell-wrap">
+        <span class="dry-cell ${prev !== undefined && prev[i] !== ch ? "dry-cell-changed" : ""}">${esc(ch === " " ? "·" : ch)}</span>
+        <small>${i}</small></span>`).join("")}
+      ${value.length > 32 ? `<span class="muted small">+${value.length - 32} more</span>` : ""}
+    </div>`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value);
+    if (!entries.length) return '<div class="dry-chips"><span class="dry-chip">empty</span></div>';
+    return `<div class="dry-chips">${entries.slice(0, 16).map(([k, v]) => `
+      <span class="dry-chip ${prev && JSON.stringify(prev[k]) !== JSON.stringify(v) ? "dry-chip-changed" : ""}">
+        <b>${esc(k)}</b><i>→</i>${esc(dryScalar(v))}</span>`).join("")}</div>`;
+  }
+  return `<div class="dry-scalar">${esc(entry?.repr ?? dryScalar(value))}</div>`;
+}
+function renderDryStage() {
+  const stage = $("#dryStage");
+  if (!stage) return;
+  if (!dry.steps.length) {
+    stage.innerHTML = `
+      ${dry.error ? `<div class="form-error">${esc(
+        typeof dry.error === "string" ? dry.error
+          : `${dry.error.type || "Error"}: ${dry.error.message || ""}`)}</div>` : ""}
+      <div class="dry-stdout-box"><div class="io-label">Output</div>
+        <pre class="dry-stdout">${esc(dry.output || "(no output)")}</pre></div>
+      <p class="muted small">No steps were recorded — the program may have
+      finished instantly or failed before the first line.</p>`;
+    return;
+  }
+  const lines = dry.code.split("\n");
+  stage.innerHTML = `
+    <div class="dry-player">
+      <button class="dry-ctl" id="dryPrev" title="Previous step">${icon("prev", 17)}</button>
+      <button class="dry-ctl dry-ctl-main" id="dryPlayBtn" title="Play / pause">${icon("play", 18)}</button>
+      <button class="dry-ctl" id="dryNext" title="Next step">${icon("next", 17)}</button>
+      <input type="range" id="dryScrub" class="dry-scrub" min="0"
+        max="${dry.steps.length - 1}" value="${dry.idx}" aria-label="Step timeline">
+      <span class="dry-counter" id="dryCounter"></span>
+      <select id="drySpeed" class="dry-speed" aria-label="Playback speed">
+        ${[0.5, 1, 2, 4].map(s =>
+          `<option value="${s}" ${s === dry.speed ? "selected" : ""}>${s}×</option>`).join("")}
+      </select>
+    </div>
+    ${dry.truncated ? `<p class="dry-truncated">Long trace trimmed for speed —
+      showing the first ${dry.steps.length} steps.</p>` : ""}
+    <div class="dry-grid">
+      <div class="dry-code-box">
+        <div class="dry-box-head"><span>Code</span><span id="dryEvent" class="badge badge-tag"></span></div>
+        <div class="dry-code" id="dryCode">${lines.map((line, i) => `
+          <div class="dry-line" data-line="${i + 1}">
+            <span class="dry-ln">${i + 1}</span><code>${esc(line) || " "}</code>
+            <span class="dry-line-arrow">${icon("chevR", 13)}</span></div>`).join("")}
+        </div>
+        <div class="dry-stack-row"><span class="io-label">Call stack</span>
+          <div class="dry-stack" id="dryStack"></div></div>
+      </div>
+      <div class="dry-side">
+        <div class="dry-box-head"><span>Variables</span><span class="muted small" id="dryFunc"></span></div>
+        <div class="dry-vars" id="dryVars"></div>
+        <div class="dry-stdout-box"><div class="io-label">Output so far</div>
+          <pre class="dry-stdout" id="dryStdout"></pre></div>
+      </div>
+    </div>
+    <div id="dryFinal"></div>`;
+  $("#dryPrev").onclick = () => { dryStop(); dry.idx = Math.max(0, dry.idx - 1); updateDryStep(); };
+  $("#dryNext").onclick = () => { dryStop();
+    dry.idx = Math.min(dry.steps.length - 1, dry.idx + 1); updateDryStep(); };
+  $("#dryPlayBtn").onclick = () => dry.playing ? dryStop() : dryPlay();
+  $("#dryScrub").oninput = ev => { dryStop(); dry.idx = Number(ev.target.value); updateDryStep(); };
+  $("#drySpeed").onchange = ev => { dry.speed = Number(ev.target.value);
+    if (dry.playing) dryPlay(); };
+  updateDryStep();
+}
+function updateDryStep() {
+  const step = dry.steps[dry.idx];
+  if (!step || !$("#dryCode")) return;
+  const prev = dry.steps[dry.idx - 1];
+  $("#dryCounter").textContent = `Step ${dry.idx + 1} / ${dry.steps.length}`;
+  const scrub = $("#dryScrub");
+  if (scrub) { scrub.value = dry.idx;
+    scrub.style.setProperty("--fill",
+      `${dry.steps.length > 1 ? dry.idx / (dry.steps.length - 1) * 100 : 100}%`); }
+  $("#dryEvent").textContent =
+    `${step.event || "line"}${step.line ? ` · line ${step.line}` : ""}`;
+  $("#dryFunc").textContent = step.func ? `in ${step.func}()` : "";
+  const codeBox = $("#dryCode");
+  $$(".dry-line", codeBox).forEach(el =>
+    el.classList.toggle("active", Number(el.dataset.line) === step.line));
+  const active = codeBox.querySelector(".dry-line.active");
+  if (active) codeBox.scrollTop =
+    active.offsetTop - codeBox.clientHeight / 2 + active.clientHeight / 2;
+  const stack = step.stack || [];
+  $("#dryStack").innerHTML = stack.length
+    ? stack.map((f, i) => `${i ? '<span class="dry-stack-arrow">›</span>' : ""}
+        <span class="dry-stack-chip ${i === stack.length - 1 ? "top" : ""}">${esc(
+          typeof f === "string" ? f : f.func || f.name || JSON.stringify(f))}</span>`).join("")
+    : '<span class="muted small">—</span>';
+  const locals = step.locals || {};
+  const prevLocals = prev?.locals || {};
+  const names = Object.keys(locals);
+  $("#dryVars").innerHTML = names.length ? names.map(name => {
+    const entry = locals[name] || {};
+    const changed = JSON.stringify(prevLocals[name]?.repr ?? prevLocals[name]?.value) !==
+                    JSON.stringify(entry.repr ?? entry.value);
+    return `<div class="dry-var ${changed && prev ? "dry-var-changed" : ""}">
+      <div class="dry-var-head"><strong>${esc(name)}</strong>
+        <span class="dry-var-type">${esc(entry.type || "")}</span>
+        ${changed && prev ? '<span class="dry-changed-tag">changed</span>' : ""}</div>
+      ${dryValueHtml(entry, prevLocals[name])}
+    </div>`;
+  }).join("") : '<p class="muted small">No variables yet at this step.</p>';
+  const out = $("#dryStdout");
+  out.textContent = step.stdout || "";
+  out.classList.toggle("dry-stdout-empty", !step.stdout);
+  if (!step.stdout) out.textContent = "(nothing printed yet)";
+  out.scrollTop = out.scrollHeight;
+  const final = $("#dryFinal");
+  if (dry.idx === dry.steps.length - 1) {
+    final.innerHTML = `
+      ${dry.error ? `<div class="form-error">${esc(
+        typeof dry.error === "string" ? dry.error
+          : `${dry.error.type || "Error"}: ${dry.error.message || ""}`)}</div>`
+        : `<div class="form-ok">${icon("check", 15)} Program finished${
+            dry.exitOk === false ? " with an error" : " cleanly"}.
+            Final output is in the panel above.</div>`}`;
+  } else final.innerHTML = "";
+}
+
+/* ---------- share card ---------- */
+async function openShareCard(result, problem) {
+  const xp = ws._xp || await fetchXp({ check: false });
+  const modal = openModal(`<div class="share-modal">
+    <h2>Share your win</h2>
+    <p class="muted small">A 1200×630 card, ready for LinkedIn, X or WhatsApp.</p>
+    <div class="share-preview"><span class="spinner"></span></div>
+    <div class="share-actions">
+      <button class="btn btn-primary" id="shareDownload" disabled>${icon("download", 15)} Download PNG</button>
+      <button class="btn" id="shareCopy" disabled>${icon("copy", 15)} Copy image</button>
+    </div></div>`, "modal-share");
+  try { await document.fonts.ready; } catch { /* fallback fonts */ }
+  const canvas = document.createElement("canvas");
+  canvas.width = 1200; canvas.height = 630;
+  const ctx = canvas.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 1200, 630);
+  grad.addColorStop(0, "#07130e"); grad.addColorStop(.55, "#0b1a24");
+  grad.addColorStop(1, "#101a33");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 1200, 630);
+  const glow = ctx.createRadialGradient(1020, 60, 40, 1020, 60, 560);
+  glow.addColorStop(0, "rgba(46,230,168,.38)"); glow.addColorStop(1, "rgba(46,230,168,0)");
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, 1200, 630);
+  ctx.fillStyle = "rgba(148,183,255,.13)";
+  for (let x = 48; x < 1200; x += 44)
+    for (let y = 48; y < 630; y += 44) { ctx.beginPath(); ctx.arc(x, y, 1.6, 0, 7); ctx.fill(); }
+  ctx.strokeStyle = "rgba(46,230,168,.5)"; ctx.lineWidth = 2;
+  ctx.strokeRect(28, 28, 1144, 574);
+  ctx.fillStyle = "#2ee6a8";
+  ctx.beginPath(); ctx.roundRect(72, 66, 58, 58, 14); ctx.fill();
+  ctx.fillStyle = "#03231a"; ctx.font = "700 25px 'JetBrains Mono', monospace";
+  ctx.textAlign = "center"; ctx.fillText("</>", 101, 104);
+  ctx.textAlign = "left"; ctx.fillStyle = "#edf2f9";
+  ctx.font = "700 34px 'Space Grotesk', sans-serif";
+  ctx.fillText("CodeArena", 148, 106);
+  ctx.fillStyle = "#8fa3bd"; ctx.font = "600 17px Inter, sans-serif";
+  ctx.fillText("PRACTICE · JUDGE · PROVE IT", 148, 132);
+  ctx.fillStyle = "#2ee6a8"; ctx.font = "700 92px 'Space Grotesk', sans-serif";
+  ctx.fillText("Accepted", 72, 268);
+  ctx.fillStyle = "#edf2f9"; ctx.font = "700 46px 'Space Grotesk', sans-serif";
+  const title = problem?.title || "Problem solved";
+  ctx.fillText(title.length > 34 ? title.slice(0, 33) + "…" : title, 72, 338);
+  ctx.fillStyle = "#9aa9c0"; ctx.font = "500 24px Inter, sans-serif";
+  ctx.fillText(`${problem?.difficulty || ""} · ${LANG_LABELS[effectiveLanguage()] || ""} · ${
+    new Date().toLocaleDateString(undefined,
+      { day: "numeric", month: "short", year: "numeric" })}`, 72, 380);
+  const stats = [
+    [`${result.runtime_ms ?? 0} ms`, "RUNTIME"],
+    result.percentile?.beats_percent != null
+      ? [`Beats ${result.percentile.beats_percent}%`, "OF SOLVERS"] : null,
+    xp ? [`Level ${xp.level}`, (xp.title || "CODER").toUpperCase()] : null,
+    xp?.streak_days ? [`${xp.streak_days} day${xp.streak_days > 1 ? "s" : ""}`, "STREAK"] : null,
+  ].filter(Boolean).slice(0, 4);
+  stats.forEach(([big, small], i) => {
+    const x = 72 + i * 268;
+    ctx.fillStyle = "rgba(18,26,40,.78)";
+    ctx.beginPath(); ctx.roundRect(x, 428, 244, 104, 16); ctx.fill();
+    ctx.strokeStyle = "rgba(46,230,168,.35)"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = "#ffffff"; ctx.font = "700 34px 'Space Grotesk', sans-serif";
+    ctx.fillText(String(big), x + 24, 478);
+    ctx.fillStyle = "#8fa3bd"; ctx.font = "700 15px Inter, sans-serif";
+    ctx.fillText(small, x + 24, 508);
+  });
+  ctx.fillStyle = "#c7d5ea"; ctx.font = "600 23px Inter, sans-serif";
+  ctx.fillText(state.user
+    ? `@${state.user.username} · ${state.user.display_name || ""}` : "Solved on CodeArena",
+    72, 580);
+  const url = canvas.toDataURL("image/png");
+  const preview = modal.querySelector(".share-preview");
+  preview.innerHTML = `<img src="${url}" alt="Accepted share card for ${esc(title)}">`;
+  const dl = modal.querySelector("#shareDownload");
+  const cp = modal.querySelector("#shareCopy");
+  dl.disabled = cp.disabled = false;
+  dl.onclick = () => {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `codearena-${problem?.slug || "accepted"}.png`;
+    a.click();
+    toast("Share card downloaded.");
+  };
+  cp.onclick = async () => {
+    try {
+      const blob = await (await fetch(url)).blob();
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toast("Card copied — paste it anywhere.");
+    } catch { toast("Copy not supported here — download the PNG instead.", true); }
+  };
+}
+
+/* ---------- battle mode ---------- */
+function unwrapBattle(res) {
+  return res?.battle || res?.room || res;
+}
+async function viewBattleLobby() {
+  appEl.className = "app";
+  loading("Loading battle lobby…");
+  let problems = [];
+  try { problems = (await api("/api/problems")).problems || []; }
+  catch (e) { toast(e.message, true); }
+  appEl.innerHTML = `
+  <div class="section-head"><div>
+    <div class="page-eyebrow">Battle mode</div>
+    <h1>1v1 Arena</h1>
+    <p>Same problem, same clock. First Accepted takes the crown.</p></div>
+    <span class="battle-live-chip"><span class="pulse-dot"></span> Live rooms</span>
+  </div>
+  <div class="grid-2 battle-lobby">
+    <section class="card battle-create reveal">
+      <span class="feature-icon battle-icon">${icon("swords", 24)}</span>
+      <h2>Create a room</h2>
+      <p class="muted">Pick a problem or let fate decide, set the clock,
+      then share your room code.</p>
+      <label class="field"><span>Difficulty</span>
+        <select class="input" id="battleDiff">
+          <option value="">Any difficulty</option>
+          <option>Easy</option><option>Medium</option><option>Hard</option>
+        </select></label>
+      <label class="field"><span>Problem (optional)</span>
+        <select class="input" id="battleProblem">
+          <option value="">Surprise me — random problem</option>
+        </select></label>
+      <label class="field"><span>Duration</span>
+        <select class="input" id="battleDuration">
+          <option value="300">5 minutes — sprint</option>
+          <option value="600" selected>10 minutes — classic</option>
+          <option value="900">15 minutes — deep duel</option>
+          <option value="1800">30 minutes — marathon</option>
+        </select></label>
+      <button class="btn btn-primary btn-lg battle-cta" id="battleCreateBtn">
+        ${icon("swords", 17)} Create battle room</button>
+    </section>
+    <section class="card battle-join reveal">
+      <span class="feature-icon">${icon("users", 24)}</span>
+      <h2>Join with a code</h2>
+      <p class="muted">Your rival already created a room? Drop the code
+      and jump straight into the arena.</p>
+      <label class="field"><span>Room code</span>
+        <input class="input battle-code-input" id="battleJoinCode"
+          placeholder="e.g. ARENA7" autocomplete="off" spellcheck="false"></label>
+      <button class="btn btn-lg battle-cta" id="battleJoinBtn">
+        ${icon("play", 16)} Join battle</button>
+      <div class="battle-rules">
+        <div>${icon("check", 14)} Both players get the same problem</div>
+        <div>${icon("check", 14)} Opponent progress updates live</div>
+        <div>${icon("check", 14)} First Accepted wins — rematch anytime</div>
+      </div>
+    </section>
+  </div>`;
+  const probSel = $("#battleProblem");
+  const fillProblems = () => {
+    const diff = $("#battleDiff").value;
+    const list = problems.filter(p => !diff || p.difficulty === diff);
+    probSel.innerHTML = '<option value="">Surprise me — random problem</option>' +
+      list.map(p => `<option value="${esc(p.slug)}">${esc(p.title)} · ${esc(p.difficulty)}</option>`).join("");
+  };
+  fillProblems();
+  $("#battleDiff").onchange = fillProblems;
+  $("#battleCreateBtn").onclick = async ev => {
+    if (!requireLogin("#/battle")) return;
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Creating room…';
+    try {
+      let slug = probSel.value || null;
+      const diff = $("#battleDiff").value;
+      if (!slug && diff) {
+        const pool = problems.filter(p => p.difficulty === diff);
+        if (pool.length) slug = pool[Math.floor(Math.random() * pool.length)].slug;
+      }
+      const res = await api("/api/battles", { method: "POST", body: JSON.stringify({
+        problem_slug: slug || "", duration_sec: Number($("#battleDuration").value) }) });
+      const battle = unwrapBattle(res);
+      if (!battle?.id) throw new Error("Room created but no id returned.");
+      location.hash = `#/battle/${battle.id}`;
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+      btn.innerHTML = `${icon("swords", 17)} Create battle room`;
+    }
+  };
+  const join = async () => {
+    if (!requireLogin("#/battle")) return;
+    const code = $("#battleJoinCode").value.trim().toUpperCase();
+    if (!code) { toast("Enter the room code first.", true); return; }
+    const btn = $("#battleJoinBtn");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Joining…';
+    try {
+      const battle = unwrapBattle(await api("/api/battles/join",
+        { method: "POST", body: JSON.stringify({ code }) }));
+      if (!battle?.id) throw new Error("Joined, but no room id returned.");
+      location.hash = `#/battle/${battle.id}`;
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+      btn.innerHTML = `${icon("play", 16)} Join battle`;
+    }
+  };
+  $("#battleJoinBtn").onclick = join;
+  $("#battleJoinCode").onkeydown = ev => { if (ev.key === "Enter") join(); };
+}
+function battlePlayerHtml(p, battle) {
+  const isWinner = battle.status === "finished" &&
+    battle.winner_id != null && p.user_id === battle.winner_id;
+  const pct = p.verdict === "Accepted" || p.finished && isWinner ? 100
+    : Math.min(92, (p.passed || 0) * 18);
+  return `<div class="battle-player ${p.is_me ? "is-me" : ""} ${isWinner ? "is-winner" : ""}">
+    <span class="avatar">${esc((p.display_name || p.username || "?")[0].toUpperCase())}</span>
+    <div class="battle-player-main">
+      <strong>${esc(p.display_name || p.username)}${p.is_me ? " (you)" : ""}
+        ${isWinner ? `<span class="badge badge-xp">${icon("trophy", 12)} Winner</span>` : ""}</strong>
+      <div class="battle-progress"><i style="width:${pct}%"></i></div>
+      <small>${p.passed ?? 0} passed · ${p.submissions ?? 0} submission${(p.submissions ?? 0) === 1 ? "" : "s"}
+        ${p.verdict ? ` · <span class="${verdictClass(p.verdict)}">${esc(p.verdict)}</span>` : " · coding…"}</small>
+    </div>
+    ${p.finished ? `<span class="battle-finished">${icon("check", 16)}</span>` : ""}
+  </div>`;
+}
+async function viewBattleArena(id) {
+  appEl.className = "app wide";
+  if (!requireLogin("#/battle/" + id)) return;
+  loading("Entering the arena…");
+  let battle;
+  try { battle = unwrapBattle(await api(`/api/battles/${encodeURIComponent(id)}`)); }
+  catch (e) {
+    appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>
+      <a class="btn" href="#/battle">← Back to battle lobby</a>`;
+    return;
+  }
+  let problem = null;
+  if (battle.problem?.slug) {
+    try { problem = (await api(
+      `/api/problems/${encodeURIComponent(battle.problem.slug)}`)).problem; }
+    catch { /* mini statement falls back to title only */ }
+  }
+  const starterFor = lang => problem?.starter_code?.[lang] || {
+    python: "# Battle time — solve it first!\nimport sys\n\ndef solve():\n    data = sys.stdin.read()\n\nif __name__ == \"__main__\":\n    solve()\n",
+    javascript: "// Battle time — solve it first!\nconst fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8');\n",
+    cpp: "#include <bits/stdc++.h>\nusing namespace std;\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    return 0;\n}\n",
+    c: "#include <stdio.h>\nint main(void) {\n    return 0;\n}\n",
+    java: "import java.util.*;\npublic class Main {\n    public static void main(String[] args) {\n    }\n}\n",
+  }[lang] || "";
+  appEl.innerHTML = `
+  <div class="ws-topbar">
+    <a href="#/battle" class="back-link">← Battle lobby</a>
+    <span class="ws-title">${icon("swords", 18)} ${esc(battle.problem?.title || "Battle")}</span>
+    ${battle.problem?.difficulty ? badge(battle.problem.difficulty) : ""}
+    <span class="battle-room-code">Room <strong id="battleCode">${esc(battle.code || "")}</strong>
+      <button class="icon-btn" id="copyBattleCode" title="Copy room code">${icon("copy", 15)}</button>
+    </span>
+  </div>
+  <div class="battle-arena">
+    <section class="pane battle-side">
+      <div class="battle-clock-box">
+        <div class="muted small" id="battleStatusLabel">Battle clock</div>
+        <div class="battle-clock" id="battleClock">--:--</div>
+        <div class="muted small" id="battleStatusText"></div>
+      </div>
+      <div class="battle-players" id="battlePlayers"></div>
+      <div class="battle-statement">
+        <div class="section-head"><h2>${esc(battle.problem?.title || "Problem")}</h2>
+          ${battle.problem?.slug
+            ? `<a href="#/problem/${esc(battle.problem.slug)}" target="_blank" rel="noopener">Full problem ↗</a>` : ""}
+        </div>
+        ${problem ? `<div class="battle-statement-body">${renderMarkdown(problem.statement || "")}
+          ${(problem.examples || []).slice(0, 2).map((ex, i) => `
+            <h3>Example ${i + 1}</h3>
+            <div class="example-box"><span class="ex-label">Input</span>${esc(ex.input)}</div>
+            <div class="example-box"><span class="ex-label">Output</span>${esc(ex.output)}</div>`).join("")}
+          </div>`
+          : '<p class="muted">Open the full problem to read the statement.</p>'}
+      </div>
+      <div id="battleResultSlot"></div>
+      <button class="btn btn-primary battle-rematch" id="battleRematch" hidden>
+        ${icon("swords", 16)} Rematch</button>
+    </section>
+    <section class="pane battle-editor-pane">
+      <div class="editor-toolbar">
+        <select id="battleLang" aria-label="Language">
+          ${Object.entries(LANG_LABELS).map(([k, v]) =>
+            `<option value="${k}" ${k === (localStorage.getItem("ca-language") || "python") ? "selected" : ""}>${v}</option>`).join("")}
+        </select>
+        <span class="detect-pill detected" id="battleLangPill">Battle editor</span>
+        <span class="toolbar-spacer"></span>
+        <button class="btn btn-submit" id="battleSubmit">${icon("bolt", 15)} Submit</button>
+      </div>
+      <div class="battle-editor-wrap">
+        <pre class="battle-gutter" id="battleGutter">1</pre>
+        <textarea id="battleCode2" class="battle-editor" spellcheck="false"
+          aria-label="Battle code editor" placeholder="Write your solution…"></textarea>
+      </div>
+      <div class="battle-editor-foot muted small">
+        Submit as often as you like — first Accepted wins the room.
+        Your code auto-saves on this device.</div>
+    </section>
+  </div>
+  <div id="battleWinnerSlot"></div>`;
+  const editor = $("#battleCode2");
+  const gutter = $("#battleGutter");
+  const langSel = $("#battleLang");
+  const codeKey = lang => `ca-battle-code:${id}:${lang}`;
+  const syncGutter = () => {
+    const n = editor.value.split("\n").length;
+    gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n");
+    gutter.scrollTop = editor.scrollTop;
+  };
+  const loadCode = () => {
+    editor.value = localStorage.getItem(codeKey(langSel.value)) ??
+      starterFor(langSel.value);
+    syncGutter();
+  };
+  loadCode();
+  editor.addEventListener("input", () => {
+    localStorage.setItem(codeKey(langSel.value), editor.value);
+    syncGutter();
+  });
+  editor.addEventListener("scroll", () => { gutter.scrollTop = editor.scrollTop; });
+  editor.addEventListener("keydown", ev => {
+    if (ev.key === "Tab") {
+      ev.preventDefault();
+      const { selectionStart: s, selectionEnd: e } = editor;
+      editor.setRangeText("    ", s, e, "end");
+      editor.dispatchEvent(new Event("input"));
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault(); $("#battleSubmit").click();
+    }
+  });
+  langSel.onchange = loadCode;
+  $("#copyBattleCode").onclick = async () => {
+    try { await navigator.clipboard.writeText(battle.code || "");
+      toast(`Room code ${battle.code} copied — share it with your rival.`); }
+    catch { toast(`Room code: ${battle.code}`); }
+  };
+  let receivedAt = Date.now();
+  let winnerShown = false;
+  const renderBattle = () => {
+    receivedAt = Date.now();
+    const players = battle.players || [];
+    $("#battlePlayers").innerHTML = players.length
+      ? players.map(p => battlePlayerHtml(p, battle)).join("")
+      : '<p class="muted small">Waiting for players…</p>';
+    $("#battleCode").textContent = battle.code || "";
+    const statusText = {
+      waiting: players.length < 2
+        ? "Waiting for your rival — share the room code above."
+        : "Both players in. Get ready…",
+      active: "Battle live — first Accepted wins.",
+      finished: "Battle finished.",
+    }[battle.status] || battle.status;
+    $("#battleStatusText").textContent = statusText;
+    $("#battleStatusLabel").textContent = battle.status === "waiting"
+      ? "Waiting to start" : battle.status === "finished" ? "Final result" : "Time remaining";
+    $("#battleRematch").hidden = battle.status !== "finished";
+    $("#battleSubmit").disabled = battle.status === "finished";
+    if (battle.status === "finished" && !winnerShown) {
+      winnerShown = true;
+      const me = players.find(p => p.is_me);
+      const iWon = me && battle.winner_id != null && me.user_id === battle.winner_id;
+      const winner = players.find(p => p.user_id === battle.winner_id);
+      if (iWon) celebrate();
+      $("#battleWinnerSlot").innerHTML = `<div class="battle-winner-overlay">
+        <div class="battle-winner-card">
+          <div class="levelup-orb">${icon("trophy", 44)}</div>
+          <div class="page-eyebrow">${iWon ? "Victory" : battle.winner_id ? "Battle over" : "Draw"}</div>
+          <h2>${iWon ? "You win the arena!"
+            : winner ? `${esc(winner.display_name || winner.username)} takes it`
+            : "Nobody cracked it in time"}</h2>
+          <p class="muted">${iWon ? "Fastest fingers in the arena. Rematch to defend the crown?"
+            : "Close one. Run it back with a rematch."}</p>
+          <div class="share-actions">
+            <button class="btn btn-primary" id="winnerRematch">${icon("swords", 15)} Rematch</button>
+            <button class="btn" id="winnerClose">Stay in room</button>
+            <a class="btn btn-ghost" href="#/battle">Lobby</a>
+          </div>
+        </div></div>`;
+      $("#winnerClose").onclick = () => { $("#battleWinnerSlot").innerHTML = ""; };
+      $("#winnerRematch").onclick = () => $("#battleRematch").click();
+      fetchXp();
+    }
+  };
+  const tickClock = () => {
+    const el = $("#battleClock");
+    if (!el) return;
+    let left = battle.seconds_left;
+    if (left == null) left = battle.duration_sec || 0;
+    if (battle.status === "active")
+      left = Math.max(0, left - Math.floor((Date.now() - receivedAt) / 1000));
+    const m = String(Math.floor(left / 60)).padStart(2, "0");
+    const s = String(Math.floor(left % 60)).padStart(2, "0");
+    el.textContent = `${m}:${s}`;
+    el.classList.toggle("battle-clock-low",
+      battle.status === "active" && left <= 60);
+  };
+  renderBattle(); tickClock();
+  const clockTimer = setInterval(() => {
+    if (!document.contains(editor)) { clearInterval(clockTimer); return; }
+    tickClock();
+  }, 250);
+  const pollTimer = setInterval(async () => {
+    if (!document.contains(editor) || !location.hash.startsWith("#/battle/")) {
+      clearInterval(pollTimer); return;
+    }
+    try {
+      battle = unwrapBattle(await api(`/api/battles/${encodeURIComponent(id)}`));
+      if (document.contains(editor)) { renderBattle(); tickClock(); }
+    } catch { /* transient poll failure — keep last known state */ }
+  }, 2000);
+  $("#battleSubmit").onclick = async ev => {
+    const btn = ev.currentTarget;
+    if (!editor.value.trim()) { toast("Write some code first.", true); return; }
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Judging…';
+    try {
+      const res = await api(`/api/battles/${encodeURIComponent(id)}/submit`,
+        { method: "POST", body: JSON.stringify(
+          { code: editor.value, language: langSel.value }) });
+      if (res.battle) battle = unwrapBattle(res);
+      const r = res.result || {};
+      $("#battleResultSlot").innerHTML = `<div class="result-summary ${
+          r.verdict === "Accepted" ? "result-accepted" : "result-failed"}">
+        <span class="result-main"><span class="big ${verdictClass(r.verdict || "")}">
+          ${esc(r.verdict || "Judged")}</span>
+        <span class="result-sub">${r.passed != null ? `${r.passed} passed · ` : ""}${
+          r.runtime_ms != null ? `${r.runtime_ms} ms` : ""}</span></span></div>`;
+      if (r.verdict === "Accepted") celebrate();
+      renderBattle(); tickClock();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = battle.status === "finished";
+      btn.innerHTML = `${icon("bolt", 15)} Submit`;
+    }
+  };
+  $("#battleRematch").onclick = async ev => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Setting up rematch…';
+    try {
+      const next = unwrapBattle(await api(
+        `/api/battles/${encodeURIComponent(id)}/rematch`, { method: "POST" }));
+      if (next?.id && String(next.id) !== String(id)) {
+        location.hash = `#/battle/${next.id}`;
+      } else {
+        battle = next || battle;
+        winnerShown = false;
+        $("#battleWinnerSlot").innerHTML = "";
+        renderBattle(); tickClock();
+        toast("Rematch is on — same room, fresh clock.");
+      }
+    } catch (e) { toast(e.message, true); }
+    finally {
+      btn.disabled = false;
+      btn.innerHTML = `${icon("swords", 16)} Rematch`;
+    }
+  };
+}
+
+
 /* ---------------- router ---------------- */
 function setActiveNav() {
   const hash = location.hash || "#/";
-  const key = hash.startsWith("#/admin") ? "admin"
+  const key = hash.startsWith("#/battle") ? "battle"
+    : hash.startsWith("#/admin") ? "admin"
     : hash.startsWith("#/contest") ? "contests"
     : hash.startsWith("#/study-plans") ? "plans"
     : hash.startsWith("#/problems") || hash.startsWith("#/problem/") ? "problems"
@@ -3113,6 +4425,9 @@ async function route() {
     else if (hash === "#/register") viewAuth("register");
     else if (hash === "#/profile") await viewProfile();
     else if (hash === "#/leaderboard") await viewLeaderboard();
+    else if (hash === "#/battle") await viewBattleLobby();
+    else if (hash.match(/^#\/battle\/(.+)$/))
+      await viewBattleArena(decodeURIComponent(hash.match(/^#\/battle\/(.+)$/)[1]));
     else if (hash === "#/contests") await viewContests();
     else if (hash.match(/^#\/contest\/(\d+)$/))
       await viewContest(hash.match(/^#\/contest\/(\d+)$/)[1]);
@@ -3138,4 +4453,5 @@ async function route() {
   window.scrollTo({ top: 0 });
 }
 window.addEventListener("hashchange", route);
+initTopbarV6();
 refreshSession().then(route);
