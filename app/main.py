@@ -274,7 +274,7 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "7.0.0",
+    return {"status": "ok", "service": "codearena-judge", "version": "8.0.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),
