@@ -2000,7 +2000,7 @@ async function viewContests() {
   catch (e) { appEl.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return; }
   appEl.innerHTML = `
   <div class="section-head"><div><h1>Contests</h1>
-    <p>Timed rounds with penalty scoring, live leaderboard and rating.
+    <p>Timed rounds with penalty scoring, live leaderboard, rating and the always-on Integrity Engine.
        Server clock decides — submissions after the end are rejected.</p></div>
     ${state.user?.role === "admin"
       ? '<a class="btn btn-primary" href="#/admin/contests">Create contest</a>' : ""}</div>
@@ -2010,6 +2010,7 @@ async function viewContests() {
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <h2 style="font-size:20px">${esc(c.title)}</h2>${contestStatusBadge(c)}
         ${c.joined ? '<span class="badge badge-visible">Joined</span>' : ""}
+        <span class="badge badge-tag">Integrity Engine</span>
       </div>
       <p class="muted">${esc(c.description)}</p>
       <div class="contest-meta">
@@ -2092,6 +2093,7 @@ async function viewContest(id) {
       <div class="clock-num" id="contestClock">--:--:--</div>
       <div class="muted small">${fmtDate(contest.starts_at)} → ${fmtDate(contest.ends_at)}</div>
     </div></div>
+  <div id="proctorSlot"></div>
   ${boardData.frozen ? '<div class="warning-box">Leaderboard is frozen for the final stretch. Final results appear when the contest ends.</div>' : ""}
   <div class="grid-2 contest-layout">
     <section class="card">
@@ -2113,7 +2115,7 @@ async function viewContest(id) {
           ? '<span class="badge badge-visible">You are in — open a problem and submit from the contest box below.</span>' : ""}
       </div>
       ${contest.joined && contest.status === "running" ? `
-      <div class="contest-submit">
+      <div class="contest-submit" id="contestSubmitBox" style="display:none">
         <h3>Contest submission</h3>
         <p class="muted small">Pick a problem, paste your code (language auto-detected),
           submit. Score and penalty update live on the leaderboard.</p>
@@ -2135,6 +2137,7 @@ async function viewContest(id) {
       <div id="contestBoard">${contestBoardHtml(board, contest)}</div>
     </section>
   </div>`;
+  proctorInit(contest);
   const clockEl = $("#contestClock");
   const target = contest.status === "upcoming" ? utcMs(contest.starts_at)
     : utcMs(contest.ends_at);
@@ -2435,6 +2438,14 @@ async function viewAdminContests() {
               `<option value="${esc(p.slug)}">${esc(p.title)} · ${esc(p.difficulty)}</option>`).join("")}
           </select>
           <span class="hint">Points are set by difficulty: Easy 100, Medium 200, Hard 300.</span></label>
+        <fieldset class="proctor-fieldset"><legend>Integrity Engine — always-on</legend>
+          <p class="muted small">Every contest is proctored. Camera, mic, identity
+          snapshot and fullscreen are mandatory, copy/paste is blocked, and the
+          integrity score auto-locks below 50. This cannot be disabled.
+          You may only tune the warning-episode limit.</p>
+          <label class="field"><span>Max warning episodes before lock</span>
+            <input class="input" type="number" name="proctor_max_warnings" value="3" min="1" max="20"></label>
+        </fieldset>
         <button class="btn btn-primary" type="submit">Create contest</button>
         <div id="contestFormError" style="margin-top:10px"></div>
       </form>
@@ -2448,6 +2459,7 @@ async function viewAdminContests() {
             <div class="muted small">${fmtDate(c.starts_at)} → ${fmtDate(c.ends_at)}
               · ${c.participants} participants · ${c.problems.length} problems</div>
           </div>${contestStatusBadge(c)}
+          <a class="btn btn-sm" href="#/admin/contests/${c.id}/proctor">Integrity monitor</a>
           <button class="btn btn-danger btn-sm" data-delete-contest="${c.id}">Delete</button>
         </div>`).join("") : '<p class="empty-state">No contests yet.</p>'}
     </section>
@@ -2471,6 +2483,7 @@ async function viewAdminContests() {
         penalty_minutes: Number(form.get("penalty_minutes")),
         freeze_minutes: Number(form.get("freeze_minutes")),
         problems: selected.map(slug => ({ slug, points: pointsFor(slug) })),
+        proctor_max_warnings: Number(form.get("proctor_max_warnings")),
       }) });
       toast("Contest created.");
       route();
@@ -2546,6 +2559,536 @@ async function viewAdminAnalytics() {
   </section>`);
 }
 
+
+/* ---------------- Integrity Engine (always-on proctoring) ----------------
+   Every contest is proctored. No admin toggle, no monitor mode.
+   Detection runs on this device; only events leave it — never video
+   or audio. Server computes the explainable integrity score. */
+const proctor = { contestId: null, config: null, warnings: 0, episodes: 0,
+  score: 100, band: "Clean", locked: false, cleanups: [], lastSent: {},
+  stream: null, audioCtx: null, idleTimer: null, faceTimer: null,
+  heartbeat: null, started: false, seq: 0, nonce: null,
+  signals: { camera: false, mic: false, fullscreen: false },
+  identityHash: "", baseWidth: 0, keyTimes: [], lastCodeLen: 0 };
+function proctorStop() {
+  proctor.cleanups.forEach(fn => { try { fn(); } catch {} });
+  proctor.cleanups = [];
+  clearInterval(proctor.heartbeat); clearInterval(proctor.faceTimer);
+  clearTimeout(proctor.idleTimer);
+  if (proctor.stream) { proctor.stream.getTracks().forEach(t => t.stop()); proctor.stream = null; }
+  if (proctor.audioCtx) { proctor.audioCtx.close().catch(() => {}); proctor.audioCtx = null; }
+  document.querySelector("#proctorCam")?.remove();
+  proctor.started = false; proctor.contestId = null; proctor.nonce = null;
+}
+window.addEventListener("hashchange", () => {
+  if (proctor.started && !location.hash.startsWith("#/contest/")) proctorStop();
+});
+function bandClass(band) {
+  return { Clean: "band-clean", Watch: "band-watch",
+           Flagged: "band-flagged", Locked: "band-locked" }[band] || "";
+}
+function proctorBannerHtml() {
+  const c = proctor.config || {};
+  const dot = (on, label) =>
+    `<span class="signal-dot ${on ? "on" : "off"}" title="${label}"></span>${label}`;
+  return `<div class="proctor-banner ${proctor.locked ? "locked" : ""}" id="proctorBanner">
+    ${icon("shield", 20)}
+    <div style="flex:1;min-width:220px">
+      <strong>${proctor.locked ? "Locked by Integrity Engine" : "Integrity Engine active"}</strong>
+      <span class="muted"> · always-on proctoring · warnings
+      <strong>${proctor.episodes}/${c.max_warnings ?? 3}</strong> episodes</span>
+      <div class="signal-row">${dot(proctor.signals.camera, "Camera")}
+        ${dot(proctor.signals.mic, "Mic")}${dot(proctor.signals.fullscreen, "Fullscreen")}
+        <span class="muted small">video/audio never leave this device</span></div>
+      <div class="integrity-meter" title="Your integrity score — every point is explainable">
+        <div class="integrity-fill ${bandClass(proctor.band)}"
+             style="width:${Math.max(0, Math.min(100, proctor.score))}%"></div>
+      </div>
+    </div>
+    <div class="integrity-score ${bandClass(proctor.band)}">
+      <div class="num">${Math.round(proctor.score)}</div>
+      <div class="label">${esc(proctor.band)}</div>
+    </div>
+    ${!document.fullscreenElement && !proctor.locked
+      ? '<button class="btn btn-primary btn-sm" id="proctorFsBtn">Re-enter fullscreen</button>' : ""}
+  </div>`;
+}
+function proctorRevealContest() {
+  const box = $("#contestSubmitBox"); if (box) box.style.display = "";
+}
+function proctorRefreshBanner() {
+  proctor.signals.fullscreen = !!document.fullscreenElement;
+  const el = $("#proctorBanner");
+  if (el) { el.outerHTML = proctorBannerHtml(); wireProctorFsBtn(); }
+  if (proctor.locked) {
+    const btn = $("#csSubmit");
+    if (btn) { btn.disabled = true; btn.textContent = "Locked by Integrity Engine"; }
+  }
+}
+function wireProctorFsBtn() {
+  const b = $("#proctorFsBtn");
+  if (b) b.onclick = () => document.documentElement.requestFullscreen?.().catch(() => {});
+}
+function proctorApplyState(res) {
+  if (typeof res.warning_count === "number") proctor.warnings = res.warning_count;
+  if (typeof res.warning_episodes === "number") proctor.episodes = res.warning_episodes;
+  if (typeof res.integrity_score === "number") proctor.score = res.integrity_score;
+  if (res.band) proctor.band = res.band;
+  if (res.locked) proctor.locked = true;
+  (res.messages || []).forEach(m =>
+    toast((m.kind === "warning" ? "Admin warning: " : "Admin: ") + m.body,
+          m.kind !== "unlock"));
+}
+async function proctorSend(eventType, detail = "", meta = {}) {
+  if (!proctor.contestId) return;
+  const now = Date.now();
+  if (now - (proctor.lastSent[eventType] || 0) < 4000) return;
+  proctor.lastSent[eventType] = now;
+  try {
+    const res = await api(`/api/contests/${proctor.contestId}/proctor/events`, {
+      method: "POST",
+      body: JSON.stringify({ event_type: eventType, detail, meta,
+        client_ts: new Date().toISOString().slice(0, 19).replace("T", " ") }) });
+    proctorApplyState(res);
+    if (res.severity === "warning") {
+      toast(proctor.locked
+        ? "Integrity Engine locked this contest. " + (res.lock_reason || "")
+        : `Warning: ${res.label || eventType.replaceAll("_", " ")} · integrity ${Math.round(proctor.score)} (${proctor.band})`,
+        true);
+    }
+    proctorRefreshBanner();
+  } catch { /* never break the contest UI on a proctor ping */ }
+}
+async function proctorHeartbeat() {
+  if (!proctor.contestId || !proctor.nonce) return;
+  proctor.seq += 1;
+  try {
+    const res = await api(`/api/contests/${proctor.contestId}/proctor/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify({ seq: proctor.seq, nonce: proctor.nonce,
+        client_ts: new Date().toISOString().slice(0, 19).replace("T", " "),
+        current_problem: $("#csProblem")?.value || "",
+        signals: { ...proctor.signals,
+                   fullscreen: !!document.fullscreenElement } }) });
+    proctor.nonce = res.next_nonce;
+    proctorApplyState(res);
+    proctorRefreshBanner();
+  } catch { /* server gap-detection flags silence; keep trying */ }
+}
+function proctorOn(target, type, fn, opts) {
+  target.addEventListener(type, fn, opts);
+  proctor.cleanups.push(() => target.removeEventListener(type, fn, opts));
+}
+async function proctorStartMedia() {
+  try {
+    proctor.stream = await navigator.mediaDevices.getUserMedia(
+      { video: { width: { ideal: 640 } }, audio: true });
+  } catch { return false; }
+  proctor.signals.camera = proctor.stream.getVideoTracks().length > 0;
+  proctor.signals.mic = proctor.stream.getAudioTracks().length > 0;
+  const video = document.createElement("video");
+  video.id = "proctorCam"; video.autoplay = true; video.muted = true;
+  video.playsInline = true; video.srcObject = proctor.stream;
+  video.title = "Integrity Engine camera — stays on this device";
+  document.body.appendChild(video);
+  proctor.stream.getVideoTracks().forEach(t =>
+    t.addEventListener("ended", () => {
+      proctor.signals.camera = false;
+      proctorSend("camera_off", "camera track ended"); proctorRefreshBanner();
+    }));
+  proctor.stream.getAudioTracks().forEach(t =>
+    t.addEventListener("ended", () => {
+      proctor.signals.mic = false;
+      proctorSend("mic_off", "mic track ended"); proctorRefreshBanner();
+    }));
+  proctorStartFaceWatch(video);
+  proctorStartVoiceWatch();
+  return proctor.signals.camera && proctor.signals.mic;
+}
+function proctorStartFaceWatch(video) {
+  if (!("FaceDetector" in window)) return;  // honest fallback: presence via track only
+  const detector = new window.FaceDetector({ fastMode: true });
+  let missing = 0, away = 0, baseCx = null, baseCy = null;
+  proctor.faceTimer = setInterval(async () => {
+    try {
+      const faces = await detector.detect(video);
+      if (faces.length === 0) {
+        away = 0;
+        if (++missing >= 3) { proctorSend("face_missing", "no face for ~15s"); missing = 0; }
+        return;
+      }
+      missing = 0;
+      if (faces.length > 1) proctorSend("multiple_faces", faces.length + " faces");
+      const box = faces[0].boundingBox;
+      const cx = (box.x + box.width / 2) / (video.videoWidth || 640);
+      const cy = (box.y + box.height / 2) / (video.videoHeight || 480);
+      if (baseCx === null) { baseCx = cx; baseCy = cy; }
+      // Sustained head/face displacement = looking away (proxy, labelled as such).
+      if (Math.abs(cx - baseCx) > 0.28 || cy - baseCy > 0.30) {
+        if (++away >= 3) {
+          proctorSend(Math.abs(cx - baseCx) > 0.28 ? "face_away" : "gaze_away",
+                      "sustained face displacement");
+          away = 0;
+        }
+      } else away = 0;
+    } catch {}
+  }, 5000);
+}
+function proctorStartVoiceWatch() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || !proctor.stream) return;
+    proctor.audioCtx = new AC();
+    const src = proctor.audioCtx.createMediaStreamSource(proctor.stream);
+    const analyser = proctor.audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser);
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    let voiceStreak = 0, loudStreak = 0;
+    const timer = setInterval(() => {
+      if (!proctor.started && !proctor.contestId) { clearInterval(timer); return; }
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const v of data) sum += (v - 128) * (v - 128);
+      const rms = Math.sqrt(sum / data.length) / 128;   // 0..1 level, no audio stored
+      if (rms > 0.35) { if (++loudStreak >= 3) { proctorSend("loud_noise", "sustained loud level"); loudStreak = 0; } }
+      else loudStreak = 0;
+      if (rms > 0.12 && rms <= 0.35) {
+        if (++voiceStreak >= 6) { proctorSend("voice_detected", "sustained voice-level sound"); voiceStreak = 0; }
+      } else voiceStreak = 0;
+    }, 1000);
+    proctor.cleanups.push(() => clearInterval(timer));
+  } catch {}
+}
+function proctorCaptureIdentity() {
+  const video = document.querySelector("#proctorCam");
+  if (!video || !video.videoWidth) return "";
+  const canvas = document.createElement("canvas");
+  canvas.width = 160; canvas.height = 120;
+  canvas.getContext("2d").drawImage(video, 0, 0, 160, 120);
+  const px = canvas.getContext("2d").getImageData(0, 0, 160, 120).data;
+  let hash = 0, bright = 0;
+  for (let i = 0; i < px.length; i += 16) {
+    hash = ((hash << 5) - hash + px[i] + px[i + 1] + px[i + 2]) | 0;
+    bright += px[i];
+  }
+  if (bright / (px.length / 16) < 8) return "";   // covered/black camera
+  const thumb = document.querySelector("#pcIdentityThumb");
+  if (thumb) { thumb.src = canvas.toDataURL("image/jpeg", 0.7); thumb.style.display = "block"; }
+  return "id-" + (hash >>> 0).toString(16);        // hash only leaves device
+}
+function proctorStartGuards() {
+  if (proctor.started) return;
+  proctor.started = true;
+  proctor.baseWidth = window.innerWidth;
+  proctorOn(document, "visibilitychange", () => {
+    if (document.hidden) proctorSend("tab_switch", "tab hidden");
+  });
+  let blurAt = 0;
+  proctorOn(window, "blur", () => {
+    if (document.hidden) return;
+    const now = Date.now(); if (now - blurAt < 5000) return; blurAt = now;
+    proctorSend("window_blur", "window lost focus");
+  });
+  proctorOn(document, "fullscreenchange", () => {
+    if (!document.fullscreenElement && proctor.started)
+      proctorSend("fullscreen_exit", "left fullscreen");
+    setTimeout(proctorRefreshBanner, 50);
+  });
+  const clip = type => e => { e.preventDefault(); proctorSend(type, "blocked"); };
+  proctorOn(document, "copy", clip("copy"));
+  proctorOn(document, "paste", clip("paste"));
+  proctorOn(document, "cut", clip("cut"));
+  proctorOn(document, "contextmenu", e => {
+    e.preventDefault(); proctorSend("right_click", "blocked");
+  });
+  proctorOn(window, "beforeprint", () => proctorSend("print_attempt", ""));
+  proctorOn(document, "keydown", e => {
+    const k = (e.key || "").toLowerCase();
+    if (e.key === "F12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(k))
+        || ((e.ctrlKey || e.metaKey) && k === "u"))
+      proctorSend("devtools_shortcut", e.key);
+    if ((e.ctrlKey || e.metaKey) && k === "p") proctorSend("print_attempt", "ctrl+p");
+    if (e.key === "PrintScreen") proctorSend("screenshot_attempt", "PrintScreen");
+    proctorTypingSignal(e);
+    proctorResetIdle();
+  });
+  proctorOn(document, "mousemove", () => proctorResetIdle());
+  let resizeTimer = null;
+  proctorOn(window, "resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const w = window.innerWidth;
+      if (proctor.baseWidth && w < proctor.baseWidth * 0.62)
+        proctorSend("split_screen", `width ${proctor.baseWidth} -> ${w}`);
+      else proctorSend("window_resize", `width ${w}`);
+      proctor.baseWidth = Math.max(proctor.baseWidth, w);
+    }, 600);
+  });
+  // Typing-behaviour watch on the contest code box (AI-paste signatures).
+  const codeBox = $("#csCode");
+  if (codeBox) {
+    proctor.lastCodeLen = codeBox.value.length;
+    proctorOn(codeBox, "input", () => {
+      const len = codeBox.value.length;
+      const delta = len - proctor.lastCodeLen;
+      proctor.lastCodeLen = len;
+      if (delta > 400) proctorSend("code_chunk", delta + " chars at once");
+      else if (delta > 120) proctorSend("typing_burst", delta + " chars at once");
+    });
+  }
+  if (window.screen && window.screen.isExtended)
+    proctorSend("multi_monitor", "extended display detected");
+  if (navigator.webdriver)
+    proctorSend("vm_hint", "webdriver automation flag present");
+  proctorResetIdle();
+  proctorHeartbeat();
+  proctor.heartbeat = setInterval(proctorHeartbeat, 20000);
+}
+function proctorTypingSignal(e) {
+  if (!e.key || e.key.length !== 1) return;
+  const now = performance.now();
+  proctor.keyTimes.push(now);
+  proctor.keyTimes = proctor.keyTimes.filter(t => now - t < 3000);
+  if (proctor.keyTimes.length >= 40) {
+    const span = proctor.keyTimes[proctor.keyTimes.length - 1] - proctor.keyTimes[0];
+    if (span / proctor.keyTimes.length < 28)   // >35 chars/sec sustained
+      proctorSend("inhuman_typing", "sustained superhuman keystroke rate");
+    proctor.keyTimes = [];
+  }
+}
+function proctorResetIdle() {
+  clearTimeout(proctor.idleTimer);
+  proctor.idleTimer = setTimeout(
+    () => proctorSend("idle", "no activity for 120s"), 120000);
+}
+async function proctorInit(contest) {
+  const cfg = contest.proctoring || {};
+  if (state.user?.role === "admin") { proctorRevealContest(); return; }
+  const slot = $("#proctorSlot");
+  if (!slot) return;
+  if (contest.status !== "running" || !contest.joined) {
+    slot.innerHTML = `<div class="warning-box">${icon("shield", 16)}
+      <strong>Integrity Engine</strong> — every contest is proctored, always.
+      Camera, mic, identity snapshot and fullscreen are mandatory;
+      copy/paste is blocked; integrity score below ${cfg.lock_score ?? 50}
+      or ${cfg.max_warnings ?? 3} warning episodes locks the contest.
+      Video/audio never leave your device — only events are recorded.</div>`;
+    return;
+  }
+  proctor.contestId = contest.id; proctor.config = cfg;
+  let status = null;
+  try { status = await api(`/api/contests/${contest.id}/proctor/status`); } catch {}
+  if (status) proctorApplyState(status);
+  if (status?.consented) {
+    slot.innerHTML = proctorBannerHtml(); wireProctorFsBtn();
+    // Rejoin: media + guards restart; fresh consent refreshes the nonce.
+    const mediaOk = await proctorStartMedia();
+    if (mediaOk) {
+      try {
+        const res = await api(`/api/contests/${contest.id}/proctor/consent`, {
+          method: "POST", body: JSON.stringify({ precheck: {
+            camera: true, mic: true, identity: true, consent: true,
+            fullscreen: !!document.fullscreenElement || true,
+            rejoin: true } }) });
+        proctor.nonce = res.heartbeat_nonce; proctor.seq = 0;
+        proctorApplyState(res);
+      } catch {}
+    }
+    proctorStartGuards(); proctorRevealContest(); proctorRefreshBanner();
+    return;
+  }
+  // ---- mandatory pre-check: no pass, no entry ----
+  const checks = { camera: false, mic: false, fullscreen: false,
+                   identity: false, consent: false };
+  slot.innerHTML = `<section class="card proctor-precheck">
+    <div class="precheck-head">${icon("shield", 26)}
+      <div><h2>Integrity Engine pre-check</h2>
+      <p class="muted">Proctoring is <strong>always-on</strong> for every contest.
+      Complete all checks to enter. Camera and mic stay on this device —
+      only events and your integrity score reach the server.</p></div>
+      <div class="integrity-score band-clean"><div class="num">100</div>
+      <div class="label">Clean</div></div>
+    </div>
+    <div class="proctor-checks">
+      <div class="proctor-check" id="pcMedia"><span><strong>1 · Camera + microphone</strong>
+        <span class="muted small"> face presence + voice detection, on-device</span></span>
+        <button class="btn btn-sm" id="pcMediaBtn">Allow camera + mic</button></div>
+      <div class="proctor-check" id="pcIdentity"><span><strong>2 · Identity snapshot</strong>
+        <span class="muted small"> captured and hashed on this device, never uploaded</span></span>
+        <span style="display:flex;gap:10px;align-items:center">
+        <img id="pcIdentityThumb" alt="" style="display:none;width:64px;border-radius:8px">
+        <button class="btn btn-sm" id="pcIdentityBtn" disabled>Capture</button></span></div>
+      <div class="proctor-check" id="pcFs"><span><strong>3 · Fullscreen</strong>
+        <span class="muted small"> leaving fullscreen is a warning</span></span>
+        <button class="btn btn-sm" id="pcFsBtn">Enter fullscreen</button></div>
+      <label class="proctor-check"><span><strong>4 · Rules</strong>
+        <span class="muted small"> no tab switch, no copy/paste, no second display,
+        no help from anyone. ${cfg.max_warnings ?? 3} warning episodes or score
+        below ${cfg.lock_score ?? 50} locks the contest.</span></span>
+        <input type="checkbox" id="pcConsent"></label>
+    </div>
+    <button class="btn btn-primary" id="pcStart" disabled>Enter proctored contest</button>
+    <div id="pcError" style="margin-top:10px"></div>
+  </section>`;
+  const refresh = () => {
+    $("#pcStart").disabled = !(checks.camera && checks.mic &&
+      checks.fullscreen && checks.identity && checks.consent);
+  };
+  $("#pcMediaBtn").onclick = async ev => {
+    ev.target.disabled = true; ev.target.textContent = "Checking…";
+    const ok = await proctorStartMedia();
+    checks.camera = proctor.signals.camera; checks.mic = proctor.signals.mic;
+    $("#pcMedia").classList.toggle("ok", ok);
+    ev.target.textContent = ok
+      ? ("FaceDetector" in window ? "Camera + mic OK · face check on" : "Camera + mic OK")
+      : "Denied — retry";
+    ev.target.disabled = ok;
+    $("#pcIdentityBtn").disabled = !ok;
+    if (!ok) $("#pcError").innerHTML =
+      '<div class="form-error">Camera and microphone are mandatory. Allow both to continue.</div>';
+    refresh();
+  };
+  $("#pcIdentityBtn").onclick = () => {
+    proctor.identityHash = proctorCaptureIdentity();
+    checks.identity = !!proctor.identityHash;
+    $("#pcIdentity").classList.toggle("ok", checks.identity);
+    $("#pcError").innerHTML = checks.identity ? ""
+      : '<div class="form-error">Snapshot too dark — face the camera in good light and retry.</div>';
+    refresh();
+  };
+  $("#pcFsBtn").onclick = async ev => {
+    try { await document.documentElement.requestFullscreen(); } catch {}
+    checks.fullscreen = !!document.fullscreenElement;
+    proctor.signals.fullscreen = checks.fullscreen;
+    $("#pcFs").classList.toggle("ok", checks.fullscreen);
+    ev.target.textContent = checks.fullscreen ? "Fullscreen OK" : "Enter fullscreen";
+    refresh();
+  };
+  $("#pcConsent").onchange = e => { checks.consent = e.target.checked; refresh(); };
+  $("#pcStart").onclick = async () => {
+    try {
+      const res = await api(`/api/contests/${contest.id}/proctor/consent`, {
+        method: "POST", body: JSON.stringify({ precheck: {
+          camera: checks.camera, mic: checks.mic,
+          fullscreen: checks.fullscreen, identity: checks.identity,
+          consent: checks.consent, identity_hash: proctor.identityHash,
+          face_detector: "FaceDetector" in window,
+          multi_monitor: !!(window.screen && window.screen.isExtended),
+          webdriver: !!navigator.webdriver } }) });
+      proctor.nonce = res.heartbeat_nonce; proctor.seq = 0;
+      proctorApplyState(res);
+      slot.innerHTML = proctorBannerHtml(); wireProctorFsBtn();
+      proctorStartGuards(); proctorRevealContest(); proctorRefreshBanner();
+      toast("Integrity Engine active. Good luck.");
+    } catch (e) {
+      $("#pcError").innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+    }
+  };
+  refresh();
+}
+async function viewAdminProctorReport(id) {
+  appEl.className = "app";
+  if (!guardAdmin()) return;
+  loading("Loading Integrity Engine monitor…");
+  let selectedUser = null;
+  const render = async () => {
+    let live, report;
+    try {
+      [live, report] = await Promise.all([
+        api(`/api/admin/contests/${id}/integrity-live`),
+        api(`/api/admin/contests/${id}/proctor-report`)]);
+    } catch (e) {
+      appEl.innerHTML = adminShell("contests",
+        `<div class="form-error">${esc(e.message)}</div>`); return;
+    }
+    const students = live.students || [];
+    const sel = students.find(s => s.user_id === selectedUser) || students[0];
+    const events = (report.events || []).filter(
+      e => !sel || e.user_id === sel.user_id);
+    appEl.innerHTML = adminShell("contests", `
+    <a href="#/admin/contests" class="back-link">← Contests</a>
+    <div class="section-head" style="margin-top:10px"><div>
+      <h1>${icon("shield", 24)} Integrity Engine — live monitor</h1>
+      <p class="muted">${esc(live.contest.title)} · ${esc(live.contest.status)} ·
+      always-on proctoring · auto-refresh 5s · updated ${esc(live.server_now)} UTC</p></div>
+      <div style="display:flex;gap:8px">
+        <a class="btn btn-sm" href="/api/admin/contests/${id}/integrity-report?format=csv">Export CSV</a>
+        <a class="btn btn-sm" href="/api/admin/contests/${id}/integrity-report" target="_blank" rel="noopener">Export JSON</a>
+      </div></div>
+    <div class="stat-grid">
+      <div class="stat-card"><div class="num">${live.summary.students}</div><div class="label">Students</div></div>
+      <div class="stat-card"><div class="num">${live.summary.clean}</div><div class="label">Clean</div></div>
+      <div class="stat-card"><div class="num">${live.summary.watch}</div><div class="label">Watch</div></div>
+      <div class="stat-card"><div class="num">${live.summary.flagged}</div><div class="label">Flagged</div></div>
+      <div class="stat-card"><div class="num">${live.summary.locked}</div><div class="label">Locked</div></div>
+      <div class="stat-card"><div class="num">${live.summary.heartbeat_stale}</div><div class="label">Heartbeat stale</div></div>
+    </div>
+    <section class="card" style="margin-bottom:18px"><h2>Contestants — flagged first</h2>
+    ${students.length ? `<table class="data"><thead><tr><th>Student</th><th>Integrity</th>
+      <th>Band</th><th>Episodes</th><th>Problem</th><th>Heartbeat</th><th>Last event</th><th></th></tr></thead><tbody>
+      ${students.map(s => `<tr data-student="${s.user_id}" style="cursor:pointer;${sel && s.user_id === sel.user_id ? "background:rgba(52,211,153,.07)" : ""}">
+        <td><strong>${esc(s.display_name)}</strong> <span class="muted">@${esc(s.username)}</span>
+          <div class="muted small">solved ${s.solved} · similarity flags ${s.similarity_flags}</div></td>
+        <td><div class="integrity-meter mini"><div class="integrity-fill ${bandClass(s.band)}"
+          style="width:${s.integrity_score}%"></div></div>
+          <strong>${Math.round(s.integrity_score)}</strong></td>
+        <td><span class="badge ${s.band === "Clean" ? "badge-visible" : s.band === "Locked" ? "badge-hidden" : "badge-tag"}">${esc(s.band)}</span></td>
+        <td>${s.warning_episodes}/${s.max_warnings}</td>
+        <td class="muted">${esc(s.current_problem || "—")}</td>
+        <td class="${s.heartbeat_stale ? "verdict-wa" : "muted"}">${s.heartbeat_age_seconds === null ? "never" : s.heartbeat_age_seconds + "s ago"}</td>
+        <td class="muted small">${s.last_event ? esc(s.last_event.event_type) : "—"}</td>
+        <td><button class="btn btn-sm" data-act="warn" data-user="${s.user_id}">Warn</button>
+            <button class="btn btn-sm" data-act="message" data-user="${s.user_id}">Message</button>
+            ${s.locked
+              ? `<button class="btn btn-sm" data-act="unlock" data-user="${s.user_id}">Unlock</button>`
+              : `<button class="btn btn-danger btn-sm" data-act="lock" data-user="${s.user_id}">Lock</button>`}</td>
+        </tr>`).join("")}
+      </tbody></table>` : '<p class="empty-state">No contestants yet.</p>'}</section>
+    ${sel ? `<div class="grid-2">
+      <section class="card"><h2>Why ${Math.round(sel.integrity_score)}? — ${esc(sel.display_name)}</h2>
+        <p class="muted small">${esc(sel.recommendation)}</p>
+        ${sel.score_breakdown.length ? `<table class="data"><thead><tr><th>Episode</th><th>Count</th><th>Points</th></tr></thead><tbody>
+          ${sel.score_breakdown.map(ep => `<tr><td>${esc(ep.label)}
+            <div class="muted small">${esc(ep.first_at)} UTC · repeat #${ep.repeat_index} · decay ${ep.decay_factor}</div></td>
+            <td>${ep.count}</td><td>-${ep.points}</td></tr>`).join("")}
+          </tbody></table>` : '<p class="empty-state">No deductions. Clean run.</p>'}
+        <p class="muted small">Typing signals: bursts ${sel.typing_summary.typing_burst} ·
+          inhuman ${sel.typing_summary.inhuman_typing} · chunks ${sel.typing_summary.code_chunk} ·
+          paste ${sel.typing_summary.paste}</p></section>
+      <section class="card"><h2>Evidence timeline</h2>
+        ${events.length ? `<table class="data"><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>
+          ${events.slice(0, 80).map(e => `<tr><td class="muted small">${fmtDate(e.created_at)}</td>
+            <td>${esc(e.event_type)} <span class="muted small">${esc(e.severity)}</span></td>
+            <td class="muted">${esc(e.detail || "")}</td></tr>`).join("")}
+          </tbody></table>` : '<p class="empty-state">No events.</p>'}</section>
+    </div>` : ""}`);
+    $$("[data-student]").forEach(row => row.onclick = ev => {
+      if (ev.target.closest("[data-act]")) return;
+      selectedUser = Number(row.dataset.student); render();
+    });
+    $$("[data-act]").forEach(btn => btn.onclick = async () => {
+      const action = btn.dataset.act;
+      let body = "";
+      if (action === "message" || action === "warn")
+        body = prompt(action === "warn" ? "Warning text:" : "Message to student:") || "";
+      if (action === "message" && !body) return;
+      try {
+        await api(`/api/admin/contests/${id}/proctor/${btn.dataset.user}/action`,
+          { method: "POST", body: JSON.stringify({ action, body }) });
+        toast("Done: " + action); render();
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+  await render();
+  const timer = setInterval(() => {
+    if (!location.hash.startsWith(`#/admin/contests/${id}/proctor`)) {
+      clearInterval(timer); return;
+    }
+    render();
+  }, 5000);
+}
+
 /* ---------------- router ---------------- */
 function setActiveNav() {
   const hash = location.hash || "#/";
@@ -2574,6 +3117,8 @@ async function route() {
     else if (hash.match(/^#\/contest\/(\d+)$/))
       await viewContest(hash.match(/^#\/contest\/(\d+)$/)[1]);
     else if (hash === "#/study-plans") await viewStudyPlans();
+    else if (hash.match(/^#\/admin\/contests\/(\d+)\/proctor$/))
+      await viewAdminProctorReport(hash.match(/^#\/admin\/contests\/(\d+)\/proctor$/)[1]);
     else if (hash === "#/admin/contests") await viewAdminContests();
     else if (hash === "#/admin/analytics") await viewAdminAnalytics();
     else if (hash === "#/admin") await viewAdminDashboard();

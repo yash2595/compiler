@@ -171,10 +171,46 @@ CREATE TABLE IF NOT EXISTS rating_history (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Contest proctoring -----------------------------------------------------
+-- Per-contest config lives on contests (columns added via _MIGRATIONS
+-- below, so pre-existing databases upgrade in place; v5 forces every
+-- contest proctored (see init_db normalisation)). Events are the audit timeline; sessions
+-- hold consent + lock state, one row per (contest, student).
+CREATE TABLE IF NOT EXISTS proctor_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contest_id INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'info'
+        CHECK (severity IN ('info', 'warning')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS proctor_sessions (
+    contest_id INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    consented_at TEXT,               -- NULL until consent is recorded
+    precheck_json TEXT NOT NULL DEFAULT '{}',
+    locked INTEGER NOT NULL DEFAULT 0,
+    locked_at TEXT,
+    PRIMARY KEY (contest_id, user_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_test_cases_problem ON test_cases(problem_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_submissions_user ON submissions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_proctor_events_contest_user
+    ON proctor_events(contest_id, user_id, created_at);
+CREATE TABLE IF NOT EXISTS proctor_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contest_id INTEGER NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'message',
+    body TEXT NOT NULL,
+    seen_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -208,6 +244,29 @@ _MIGRATIONS = [
     ("problems", "company_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("submissions", "contest_id", "INTEGER REFERENCES contests(id) ON DELETE SET NULL"),
     ("submissions", "memory_kb", "INTEGER"),
+    # Contest proctoring config. Defaults: disabled, monitor-only, so every
+    # pre-existing contest (and practice) is completely unaffected. Value
+    # domains ('monitor'|'enforce', 'allow'|'log'|'block') are validated in
+    # app/platform.py — SQLite cannot add a CHECK via ALTER TABLE reliably.
+    ("contests", "proctoring_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("contests", "proctor_mode", "TEXT NOT NULL DEFAULT 'monitor'"),
+    ("contests", "proctor_max_warnings", "INTEGER NOT NULL DEFAULT 3"),
+    ("contests", "proctor_camera_required", "INTEGER NOT NULL DEFAULT 0"),
+    ("contests", "proctor_fullscreen_required", "INTEGER NOT NULL DEFAULT 1"),
+    ("contests", "proctor_copy_paste", "TEXT NOT NULL DEFAULT 'log'"),
+    # v5 Integrity Engine: anti-tamper + explainable score state.
+    ("proctor_events", "seq", "INTEGER"),
+    ("proctor_events", "client_ts", "TEXT"),
+    ("proctor_events", "weight", "REAL NOT NULL DEFAULT 0"),
+    ("proctor_events", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("proctor_sessions", "integrity_score", "REAL NOT NULL DEFAULT 100"),
+    ("proctor_sessions", "band", "TEXT NOT NULL DEFAULT 'Clean'"),
+    ("proctor_sessions", "last_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("proctor_sessions", "last_heartbeat_at", "TEXT"),
+    ("proctor_sessions", "heartbeat_nonce", "TEXT"),
+    ("proctor_sessions", "current_problem", "TEXT NOT NULL DEFAULT ''"),
+    ("proctor_sessions", "signals_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("proctor_sessions", "lock_reason", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -218,6 +277,13 @@ def init_db() -> None:
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             if column not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        # v5: proctoring is FIXED always-on for every contest. Normalise
+        # every existing contest row so no legacy contest can run
+        # unproctored. Admins may only tune proctor_max_warnings.
+        conn.execute(
+            "UPDATE contests SET proctoring_enabled = 1,"
+            " proctor_mode = 'enforce', proctor_camera_required = 1,"
+            " proctor_fullscreen_required = 1, proctor_copy_paste = 'block'")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

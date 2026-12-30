@@ -848,3 +848,45 @@ body.light-theme .contest-banner{color:#131a26}
 body.light-theme .stat-card,body.light-theme .feature-card{background:linear-gradient(180deg,#fff,#f7fafc)}
 body.light-theme .btn-primary,body.light-theme .btn-submit{
   background:linear-gradient(160deg,#3df0b4,#14c98d);color:var(--accent-ink)}
+
+/* proctoring */
+.proctor-banner{display:flex;gap:10px;align-items:center;padding:12px 16px;margin:14px 0;
+  border:1px solid rgba(125,211,252,.45);background:rgba(56,189,248,.08);border-radius:14px}
+.proctor-banner.locked{border-color:rgba(248,113,113,.6);background:rgba(248,113,113,.1)}
+.proctor-precheck{margin:14px 0;border-color:rgba(125,211,252,.4)}
+.proctor-rules{margin:10px 0 14px 18px;line-height:1.7}
+.proctor-checks{display:grid;gap:10px;margin:12px 0}
+.proctor-check{display:flex;justify-content:space-between;align-items:center;gap:12px;
+  padding:12px 14px;border:1px solid var(--border);border-radius:12px}
+.proctor-check.ok{border-color:rgba(52,211,153,.55)}
+.proctor-check input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+#proctorCam{position:fixed;right:16px;bottom:16px;width:168px;aspect-ratio:4/3;object-fit:cover;
+  border-radius:14px;border:2px solid rgba(125,211,252,.6);z-index:60;background:#000;
+  box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.proctor-fieldset{border:1px solid var(--border);border-radius:14px;padding:14px;margin:14px 0}
+.proctor-fieldset legend{padding:0 8px;font-weight:650}
+.check-field{display:flex;gap:10px;align-items:center}
+.check-field input{width:18px;height:18px;accent-color:var(--accent)}
+
+/* Integrity Engine v5 */
+.proctor-banner{align-items:center;gap:16px}
+.precheck-head{display:flex;gap:16px;align-items:flex-start;margin-bottom:8px}
+.precheck-head h2{margin:0 0 4px}
+.signal-row{display:flex;gap:14px;align-items:center;margin:6px 0;flex-wrap:wrap;font-size:13px}
+.signal-dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:5px;background:#f87171;box-shadow:0 0 0 3px rgba(248,113,113,.15)}
+.signal-dot.on{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.18)}
+.integrity-meter{height:8px;border-radius:99px;background:rgba(148,163,184,.18);overflow:hidden;margin-top:6px;min-width:180px}
+.integrity-meter.mini{height:6px;min-width:90px;margin:0 0 4px}
+.integrity-fill{height:100%;border-radius:99px;transition:width .6s ease}
+.band-clean{background:linear-gradient(90deg,#059669,#34d399)}
+.band-watch{background:linear-gradient(90deg,#d97706,#fbbf24)}
+.band-flagged{background:linear-gradient(90deg,#ea580c,#fb923c)}
+.band-locked{background:linear-gradient(90deg,#dc2626,#f87171)}
+.integrity-score{text-align:center;min-width:74px;padding:8px 10px;border-radius:14px;border:1px solid var(--border);background:rgba(148,163,184,.06)}
+.integrity-score .num{font-size:30px;font-weight:800;line-height:1;font-family:"Space Grotesk",sans-serif}
+.integrity-score .label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-top:3px}
+.integrity-score.band-clean{color:#34d399}.integrity-score.band-watch{color:#fbbf24}
+.integrity-score.band-flagged{color:#fb923c}.integrity-score.band-locked{color:#f87171}
+.proctor-precheck{border-color:rgba(52,211,153,.35);box-shadow:0 18px 50px rgba(0,0,0,.35)}
+.proctor-check{transition:border-color .25s ease,background .25s ease}
+.proctor-check.ok{background:rgba(52,211,153,.06)}

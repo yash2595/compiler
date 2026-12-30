@@ -12,6 +12,8 @@ rating, **editorials + progressive hints**, per-problem **discussion**,
 and a server-to-server judge API so the platform can be integrated into
 **MyLAT** (Core PHP 8.2 + MySQL) without MyLAT ever executing candidate code.
 
+**v5 Integrity Engine:** always-on contest proctoring (see below).
+
 **v4 platform layer:** 60-problem bank (50 new original problems, every
 expected output verified by running reference solutions), contest mode with
 server-side time enforcement, editorial/hints, discussion with upvotes and
@@ -49,12 +51,6 @@ first run. `python -m app.seed --reset` wipes and reseeds the database.
 |---------|--------------------------|--------------|
 | Admin   | `admin@codearena.local`  | `Admin@123`  |
 | Student | `student@codearena.local`| `Student@123`|
-
-> **Public deployment:** never keep the demo passwords. Set
-> `CODEARENA_ADMIN_PASSWORD` and `CODEARENA_STUDENT_PASSWORD` in the
-> environment (seeding rotates the stored hashes to match) and a private
-> `CODEARENA_API_KEY`. The included `render.yaml` generates all three
-> automatically — read the generated values in the Render dashboard.
 
 ## What students get
 
@@ -213,6 +209,7 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
 | `app/pdf_import.py` | Template parser, error reporting, sample PDF generation |
 | `app/seed.py` | Idempotent seeding: demo accounts + 60 problems + plans + demo contests |
 | `app/platform.py` | v4 platform: contests/rating, editorial/hints, discussion, percentile, study plans, similarity, analytics |
+| `app/security.py` | Production-mode check, batch-judge + failed-login rate/concurrency limiters, CSV formula-injection escaping |
 | `app/bank.py` | 50 original bank problems with verified tests, editorials, hints |
 | `app/editorials.py` | Editorials/hints for the original 10 problems |
 | `app/problems.py` | Seed problem bank (original statements, stdin→stdout contract) |
@@ -252,15 +249,62 @@ Browser (SPA: home / problems / workspace / admin / profile / leaderboard)
 - Every submission compiles/runs in a fresh temp directory via `subprocess`
   (never `shell=True`), with a hard per-test wall-clock timeout (per-problem
   `time_limit_ms`, default 2000 ms), a 64 KB output cap and a 100 KB code cap.
+  Output is drained with the cap applied **while the program runs** (excess
+  is discarded, never buffered), in both the batch judge and the streaming
+  engine (256 KB sink/emit cap there).
+- **Scrubbed environment:** executed code only ever sees `PATH`,
+  `HOME=<workdir>`, `LANG=C.UTF-8` and `TMPDIR=<workdir>` — server secrets
+  (`CODEARENA_API_KEY`, cloud credentials, …) are never inherited.
+- **Process-group kill:** each compile/run child starts its own session;
+  timeout and the Stop button SIGKILL the whole process group, so children
+  spawned by student code cannot outlive the run.
+- **POSIX rlimits** (`preexec_fn`): CPU seconds, address space (512 MB for
+  Python/C/C++; 2 GB for Node and 4 GB for the JVM, whose runtimes reserve
+  gigabytes of *virtual* space before user code runs), file-size cap,
+  core dumps off, and a generous per-UID process cap for non-root.
 - Hidden-test redaction is enforced in the judge itself: input/expected/
   actual are only included for the first `reveal_count` (visible) tests.
-- **Honest limitation:** subprocess isolation is suitable for local use, a
-  classroom, or a single-tenant judge service. It is **not** a production
-  sandbox for arbitrary public code execution. For public deployment, run
-  the judge in a container with CPU/memory/network limits and a read-only
-  filesystem, or delegate execution to Judge0 — the API surface stays the
-  same. The judge must always run as a separate service from any app that
-  holds user data (that is exactly why MyLAT calls it over HTTP).
+  In streaming test/submit mode **neither stdout nor stderr is streamed**
+  (a program could echo the hidden input it was fed to stderr); visible-test
+  details arrive in the `test_result` event.
+- **Admission control:** streaming executions and the batch endpoints
+  (`/api/run`, `/api/submit`, `/api/custom`, contest submit) share **one**
+  limiter bucket — 30 runs/minute and 2 concurrent per user (per IP for
+  API-key callers; a MyLAT exam server calling for many candidates shares
+  that IP bucket, so raise `CODEARENA_RATE_LIMIT` /
+  `CODEARENA_MAX_CONCURRENT` for such a deployment), then `429`. Failed logins are throttled at 10/minute/IP
+  (successful logins don't count, so a classroom NAT can't lock itself out).
+- **Contest/problem visibility:** unpublished contests and draft problems
+  are a plain `404` for non-admins on every endpoint (join, leaderboard,
+  submit, proctoring, hints, editorial, discussion, percentile). The
+  leaderboard freeze applies to the board inside the contest-submit
+  response too, not just the leaderboard endpoint. Upcoming contests mask
+  problem titles **and slugs** (`locked-1`, …) in list/detail/join
+  responses. Note the problem statement itself is public practice content —
+  masking hides the contest linkage; for a contest that must stay secret,
+  keep its problems as **drafts** until it starts (joined students can
+  still submit them inside the contest, but cannot practise beforehand).
+- **Production mode:** set `CODEARENA_ENV=production` on Render / any HTTPS
+  deployment (there is no `render.yaml` in this copy — add the variable in
+  the Render service env, or in `render.yaml` in the deployed repo copy).
+  It disables `/docs`, `/redoc` and `/openapi.json`, sets the `Secure`
+  flag on the session cookie and sends HSTS. `Referrer-Policy` and
+  `X-Content-Type-Options: nosniff` are always sent. CSP stays
+  `frame-ancestors *` with deliberately no `X-Frame-Options`, because
+  `/embed` must be iframable by MyLAT; restrict `frame-ancestors` to the
+  MyLAT origin if the embed gets a single fixed host.
+- Admin CSV export escapes spreadsheet formula injection (cells starting
+  with `=`, `+`, `-` or `@` are quote-prefixed), and the `X-API-Key`
+  check uses `hmac.compare_digest`.
+- **Honest limitation:** in subprocess mode the **network cannot be
+  blocked** and the filesystem is the host's. Subprocess isolation is
+  suitable for local use, a classroom, or a single-tenant judge service.
+  It is **not** a production sandbox for arbitrary public code execution.
+  **Docker mode is the isolation path** (below): per-run containers with
+  `--network none` and CPU/memory/pids caps, or delegate execution to
+  Judge0 — the API surface stays the same. The judge must always run as a
+  separate service from any app that holds user data (that is exactly why
+  MyLAT calls it over HTTP).
 
 ### Docker sandbox deployment
 
@@ -279,7 +323,10 @@ Two sandbox modes via `CODEARENA_SANDBOX`:
 - `docker`: every run additionally spawns a throwaway container
   (`--network none`, 256 MB, 1 CPU, pids 128, read-only root). Needs the
   Docker socket mount (commented in compose; socket access is
-  root-equivalent on the host — only on hosts you control).
+  root-equivalent on the host — only on hosts you control). In this mode
+  the container limits replace the subprocess rlimits (which would
+  otherwise apply to the docker CLI client); the scrubbed environment
+  and process-group kill still apply.
 
 Honest status: Docker was not available on the build machine, so the
 image/compose are config-validated (YAML parses, limits reviewed) but
@@ -300,11 +347,13 @@ Copy `.env.example` and export what you need:
 
 | Variable | Purpose |
 |---|---|
+| `CODEARENA_ENV` | Set to `production` on Render/HTTPS: disables `/docs` + OpenAPI, Secure cookie, HSTS (leave unset for local dev) |
 | `CODEARENA_API_KEY` | Enables X-API-Key judge access for MyLAT |
 | `CODEARENA_DB_PATH` | SQLite file location (default `./codearena.db`) |
 | `CODEARENA_TIME_LIMIT` | Default per-test limit in seconds (default 2) |
 | `CODEARENA_MAX_CONCURRENT` | Max simultaneous executions per user (default 2) |
-| `CODEARENA_RATE_LIMIT` | Max execution starts per user per minute (default 30) |
+| `CODEARENA_RATE_LIMIT` | Max execution starts per user per minute, streaming + batch (default 30) |
+| `CODEARENA_LOGIN_RATE_LIMIT` | Max failed logins per IP per minute (default 10) |
 | `CODEARENA_SANDBOX` | `subprocess` (default) or `docker` per-run containers |
 | `CODEARENA_SANDBOX_IMAGE` / `_MEMORY` / `_CPUS` | Sandbox image and limits |
 
@@ -315,7 +364,8 @@ pip install -r requirements-dev.txt
 python -m pytest tests/ -q
 ```
 
-**75 tests** cover judge verdicts in Python/JavaScript/C++/C, hidden-test
+**130 tests** (129 passing + 1 Java-toolchain test skipped on machines
+without a JDK) cover judge verdicts in Python/JavaScript/C++/C, hidden-test
 redaction, auth flows, role enforcement, admin problem CRUD with
 publish/unpublish, submission persistence, profile/leaderboard stats, the
 full PDF import path (template generation → parse → preview → confirm →
@@ -328,7 +378,12 @@ penalty scoring, rating finalization (idempotent), progressive hint
 unlock, editorial gating, discussion CRUD/upvote/moderation, percentile
 math, 50-problem bank integrity with reference solutions Accepted through
 the judge, similarity flagging of renamed copies, study plans, profile
-extras and admin analytics/CSV.
+extras and admin analytics/CSV, **contest proctoring** (consent, event
+severity/locking, admin report), and **security regressions**
+(`tests/test_security_fixes.py`: env scrubbing, process-group kill,
+rlimits, hidden-test stderr streaming, freeze/unpublished/upcoming/draft
+visibility, rate + concurrency limits, output-flood caps, production
+docs/cookie/headers, CSV formula injection).
 
 ### Streaming / detection API
 
@@ -416,15 +471,53 @@ return the detection result alongside structured `errors`.
   and a 60-problem original bank with machine-verified test data.
   Containerised with Docker Compose resource limits and an optional
   per-run container sandbox (no network, CPU/memory/pids caps).
+- Built the **Integrity Engine**: always-on contest proctoring with
+  mandatory camera/mic/identity/fullscreen pre-check, multi-signal
+  on-device detection (face, voice, tab/fullscreen, clipboard, typing
+  behaviour), an explainable 0–100 integrity score with episode
+  aggregation/escalation/decay, anti-tamper rotating-nonce heartbeats,
+  live admin monitoring with warn/message/lock actions, and exportable
+  post-contest integrity reports.
 
-## Deploy (Docker / Render)
+## Integrity Engine — always-on contest proctoring (v5)
 
-```bash
-docker build -t compiler .
-docker run -p 8000:8000 -e CODEARENA_ADMIN_PASSWORD=<strong-password> compiler
-```
+Proctoring is **fixed, not optional**: every contest is proctored in
+enforce mode. There is no admin toggle to disable it and no monitor-only
+path; admins may only tune the warning-episode limit. Practice solving
+is never proctored.
 
-On **Render**: Dashboard → New → Blueprint → select this repo. The
-included `render.yaml` provisions a free Docker web service with a
-health check on `/api/health` and generated secrets. Note: free-tier
-SQLite is ephemeral and reseeds on restart.
+- **Mandatory pre-check, no pass no entry:** camera + microphone,
+  identity snapshot (captured and hashed on the device, never uploaded),
+  fullscreen, and rules consent. The contest submission box stays hidden
+  until the pre-check passes, and the server independently refuses
+  submissions without it.
+- **Multi-signal detection, on-device:** face presence / multiple faces /
+  face-away and gaze-away episodes (FaceDetector where available),
+  voice and loud-noise episodes from mic level (no audio stored), tab
+  switch, window blur, fullscreen exit, copy/paste/cut (blocked),
+  right-click, devtools/print/screenshot shortcuts, idle, second
+  display, split-screen resize, VM/automation hints, and typing-behaviour
+  signals (paste-like bursts, large code chunks, superhuman keystroke
+  rate — AI-paste signatures). Only events leave the device.
+- **Explainable integrity score (0–100):** weighted episodes with
+  in-episode diminishing surcharge, repeat-episode escalation
+  (1x/1.5x/2x…), and 45-minute half-life decay. Bands Clean / Watch /
+  Flagged / Locked. Auto-lock below 50 or at the warning-episode limit.
+  Every lost point traces to a named episode — admin and student both
+  see *why*.
+- **Anti-tamper heartbeat:** rotating nonce (replay flagged), monotonic
+  sequence numbers (gaps flagged), server-side silence detection
+  (client killed/disabled flagged), clock-skew check.
+- **Live admin monitoring:** flagged-first dashboard auto-refreshing
+  every 5s — score, band, episodes, current problem, heartbeat age,
+  last event — with warn / message / lock / unlock actions delivered to
+  the student on the next heartbeat, an evidence timeline, the score
+  breakdown, and exportable post-contest integrity reports (CSV/JSON)
+  cross-checked with code-similarity flags and a verdict recommendation.
+
+Honest limits: browser proctoring is a strong deterrent and evidence
+trail, not a guarantee — a second device, a spoofed camera feed, or a
+modified browser can evade parts of it. Face/gaze signals depend on the
+browser FaceDetector API and degrade gracefully without it. For
+high-stakes exams, pair it with human invigilation.
+

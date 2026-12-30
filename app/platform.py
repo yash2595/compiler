@@ -17,10 +17,11 @@ import io
 import json
 import math
 import re
+import secrets
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -29,7 +30,9 @@ from pydantic import BaseModel, Field
 from . import auth as auth_mod
 from . import db
 from . import detect as detect_mod
+from . import integrity as integrity_mod
 from . import judge as judge_engine
+from . import security as security_mod
 
 router = APIRouter()
 
@@ -79,9 +82,19 @@ def require_admin(request: Request) -> sqlite3.Row:
     return user
 
 
-def get_problem_or_404(conn: sqlite3.Connection, slug: str) -> sqlite3.Row:
+def get_problem_or_404(conn: sqlite3.Connection, slug: str,
+                       user: sqlite3.Row | None = None,
+                       allow_draft: bool = False) -> sqlite3.Row:
+    """Fetch a problem, hiding drafts (unpublished) from non-admins
+    with a plain 404 — hints/editorial/discussion/percentile must not
+    leak a draft's existence or content. Admins always see drafts.
+    allow_draft is only for the contest-submit path after contest
+    membership is verified: an admin may deliberately keep contest
+    problems as drafts until the contest runs (students then cannot
+    practise them beforehand, but can submit inside the contest)."""
     row = db.get_problem_row(conn, slug)
-    if row is None:
+    if row is None or (not row["is_published"] and not allow_draft
+                       and not (user and user["role"] == "admin")):
         raise HTTPException(status_code=404, detail=f"Problem not found: {slug}")
     return row
 
@@ -102,12 +115,16 @@ def resolve_language(language: str, code: str) -> str:
 # --------------------------------------------------------------------------
 
 def runtime_percentile(conn: sqlite3.Connection, problem_id: int,
-                       runtime_ms: int) -> dict | None:
+                       runtime_ms: int,
+                       exclude_submission_id: int | None = None) -> dict | None:
     """'Beats X%' computed from Accepted submissions for this problem.
-    Returns None when there is no data to compare against."""
+    Returns None when there is no data to compare against. Callers
+    that just inserted the submission being measured pass
+    exclude_submission_id so it is not compared against itself."""
     rows = conn.execute(
         "SELECT runtime_ms FROM submissions WHERE problem_id = ? "
-        "AND verdict = 'Accepted' ORDER BY runtime_ms", (problem_id,)).fetchall()
+        "AND verdict = 'Accepted' AND id != ? ORDER BY runtime_ms",
+        (problem_id, exclude_submission_id or -1)).fetchall()
     runtimes = [r["runtime_ms"] for r in rows]
     if not runtimes:
         return None
@@ -126,9 +143,9 @@ def runtime_percentile(conn: sqlite3.Connection, problem_id: int,
 
 
 @router.get("/api/problems/{slug}/percentile")
-def problem_percentile(slug: str, runtime_ms: int) -> dict:
+def problem_percentile(slug: str, runtime_ms: int, request: Request) -> dict:
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, current_user(request))
         return {"percentile": runtime_percentile(conn, row["id"], runtime_ms)}
 
 
@@ -140,7 +157,7 @@ def problem_percentile(slug: str, runtime_ms: int) -> dict:
 def list_hints(slug: str, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, user)
         hints = conn.execute(
             "SELECT h.id, h.sort_order, h.text, "
             " EXISTS(SELECT 1 FROM hint_unlocks u WHERE u.hint_id = h.id "
@@ -158,7 +175,7 @@ def list_hints(slug: str, request: Request) -> dict:
 def unlock_hint(slug: str, hint_id: int, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, user)
         hint = conn.execute(
             "SELECT * FROM hints WHERE id = ? AND problem_id = ?",
             (hint_id, row["id"])).fetchone()
@@ -183,7 +200,7 @@ def unlock_hint(slug: str, hint_id: int, request: Request) -> dict:
 def get_editorial(slug: str, request: Request, reveal: bool = False) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, user)
         ed = conn.execute("SELECT * FROM editorials WHERE problem_id = ?",
                           (row["id"],)).fetchone()
         if ed is None:
@@ -285,7 +302,7 @@ def _post_dict(conn: sqlite3.Connection, row: sqlite3.Row,
 def list_discussion(slug: str, request: Request) -> dict:
     user = current_user(request)
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, user)
         rows = conn.execute(
             "SELECT d.*, u.username, u.display_name FROM discussion_posts d "
             "JOIN users u ON u.id = d.user_id WHERE d.problem_id = ? "
@@ -306,7 +323,7 @@ def list_discussion(slug: str, request: Request) -> dict:
 def create_post(slug: str, req: PostIn, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = get_problem_or_404(conn, slug)
+        row = get_problem_or_404(conn, slug, user)
         if req.parent_id is not None:
             parent = conn.execute(
                 "SELECT id FROM discussion_posts WHERE id = ? AND problem_id = ?",
@@ -330,8 +347,11 @@ def create_post(slug: str, req: PostIn, request: Request) -> dict:
 def vote_post(post_id: int, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        if conn.execute("SELECT id FROM discussion_posts WHERE id = ?",
-                        (post_id,)).fetchone() is None:
+        if conn.execute(
+                "SELECT d.id FROM discussion_posts d "
+                "JOIN problems p ON p.id = d.problem_id WHERE d.id = ? "
+                "AND (p.is_published = 1 OR ? = 'admin')",
+                (post_id, user["role"])).fetchone() is None:
             raise HTTPException(status_code=404, detail="Post not found.")
         existing = conn.execute(
             "SELECT 1 FROM discussion_votes WHERE post_id = ? AND user_id = ?",
@@ -354,9 +374,12 @@ def vote_post(post_id: int, request: Request) -> dict:
 def delete_post(post_id: int, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = conn.execute("SELECT * FROM discussion_posts WHERE id = ?",
-                           (post_id,)).fetchone()
-        if row is None:
+        row = conn.execute(
+            "SELECT d.*, p.is_published FROM discussion_posts d "
+            "JOIN problems p ON p.id = d.problem_id WHERE d.id = ?",
+            (post_id,)).fetchone()
+        if row is None or (not row["is_published"]
+                           and user["role"] != "admin"):
             raise HTTPException(status_code=404, detail="Post not found.")
         if row["user_id"] != user["id"] and user["role"] != "admin":
             raise HTTPException(status_code=403,
@@ -374,6 +397,21 @@ class ContestProblemIn(BaseModel):
     points: int = Field(default=100, ge=1, le=10_000)
 
 
+class ProctoringIn(BaseModel):
+    """Integrity Engine config. Proctoring is FIXED always-on for every
+    contest (v5): enabled/enforce/camera/mic/fullscreen/copy-paste-block
+    are not admin choices and any attempt to send weaker values is
+    overridden server-side. The only tunable knob is max_warnings."""
+    enabled: bool = True
+    mode: Literal["monitor", "enforce"] = "enforce"
+    max_warnings: int = Field(default=3, ge=1, le=20)
+    camera_required: bool = True
+    mic_required: bool = True
+    identity_required: bool = True
+    fullscreen_required: bool = True
+    copy_paste: Literal["allow", "log", "block"] = "block"
+
+
 class ContestIn(BaseModel):
     title: str = Field(min_length=3, max_length=160)
     slug: str = Field(min_length=3, max_length=80)
@@ -384,6 +422,25 @@ class ContestIn(BaseModel):
     freeze_minutes: int = Field(default=0, ge=0, le=1440)
     is_published: bool = True
     problems: list[ContestProblemIn] = Field(min_length=1, max_length=20)
+    # Proctoring: flat fields (DB column names) or a nested `proctoring`
+    # object with the short names; nested wins when both are sent.
+    # Legacy flat fields are accepted for API compatibility but IGNORED
+    # except max_warnings: proctoring cannot be weakened or disabled.
+    proctoring_enabled: bool = True
+    proctor_mode: Literal["monitor", "enforce"] = "enforce"
+    proctor_max_warnings: int = Field(default=3, ge=1, le=20)
+    proctor_camera_required: bool = True
+    proctor_fullscreen_required: bool = True
+    proctor_copy_paste: Literal["allow", "log", "block"] = "block"
+    proctoring: ProctoringIn | None = None
+
+    def proctoring_config(self) -> ProctoringIn:
+        # FIXED always-on: whatever the client sent, the stored config
+        # is enforce + camera + mic + identity + fullscreen + block.
+        # Only max_warnings is honoured (nested wins over flat).
+        mw = (self.proctoring.max_warnings if self.proctoring is not None
+              else self.proctor_max_warnings)
+        return ProctoringIn(max_warnings=mw)
 
 
 class ContestSubmitIn(BaseModel):
@@ -401,6 +458,26 @@ def contest_status(contest: sqlite3.Row, at: datetime | None = None) -> str:
     return "ended"
 
 
+def _proctor_config(row: sqlite3.Row) -> dict:
+    """Integrity Engine config for a contest. ALWAYS-ON by design:
+    every contest is proctored in enforce mode with camera, mic,
+    identity snapshot, fullscreen and copy/paste blocked. The stored
+    legacy columns are normalised in db.init_db and ignored here except
+    max_warnings, the single admin-tunable knob."""
+    keys = row.keys()
+    mw = row["proctor_max_warnings"] if "proctor_max_warnings" in keys else 3
+    return {
+        "enabled": True, "always_on": True, "engine": "Integrity Engine",
+        "mode": "enforce",
+        "max_warnings": int(mw or 3),
+        "camera_required": True, "mic_required": True,
+        "identity_required": True, "fullscreen_required": True,
+        "copy_paste": "block",
+        "lock_score": integrity_mod.LOCK_SCORE,
+        "heartbeat_seconds": 20,
+    }
+
+
 def _contest_dict(conn: sqlite3.Connection, row: sqlite3.Row,
                   user: sqlite3.Row | None) -> dict:
     problems = conn.execute(
@@ -414,6 +491,24 @@ def _contest_dict(conn: sqlite3.Connection, row: sqlite3.Row,
         "SELECT 1 FROM contest_participants WHERE contest_id = ? AND user_id = ?",
         (row["id"], user["id"])).fetchone())
     starts, ends = parse_dt(row["starts_at"]), parse_dt(row["ends_at"])
+    status = contest_status(row)
+    problem_list = [{"slug": p["slug"], "title": p["title"],
+                     "difficulty": p["difficulty"],
+                     "tags": db.loads(p["tags_json"], []),
+                     "points": p["points"]} for p in problems]
+    if status == "upcoming" and not (user and user["role"] == "admin"):
+        # Mask title AND slug (and tags) until the contest starts, on
+        # every surface that serialises a contest (list, detail, join).
+        # Note: the problem statement itself is public practice content
+        # — anyone who already knows a slug can practise it. Masking
+        # hides the contest linkage; for a contest that must stay
+        # secret, keep its problems as drafts (unpublished) until the
+        # start — contest submit still works for joined students.
+        problem_list = [{"slug": f"locked-{i + 1}",
+                         "title": "Locked until contest starts",
+                         "difficulty": p["difficulty"], "tags": [],
+                         "points": p["points"]}
+                        for i, p in enumerate(problem_list)]
     return {
         "id": row["id"], "slug": row["slug"], "title": row["title"],
         "description": row["description"], "starts_at": row["starts_at"],
@@ -422,13 +517,11 @@ def _contest_dict(conn: sqlite3.Connection, row: sqlite3.Row,
         "penalty_minutes": row["penalty_minutes"],
         "freeze_minutes": row["freeze_minutes"],
         "is_published": bool(row["is_published"]),
-        "status": contest_status(row),
+        "status": status,
         "server_now": fmt_dt(now_utc()),
         "participants": participants, "joined": joined,
-        "problems": [{"slug": p["slug"], "title": p["title"],
-                      "difficulty": p["difficulty"],
-                      "tags": db.loads(p["tags_json"], []),
-                      "points": p["points"]} for p in problems],
+        "proctoring": _proctor_config(row),
+        "problems": problem_list,
     }
 
 
@@ -436,6 +529,17 @@ def _get_contest(conn: sqlite3.Connection, contest_id: int) -> sqlite3.Row:
     row = conn.execute("SELECT * FROM contests WHERE id = ?",
                        (contest_id,)).fetchone()
     if row is None:
+        raise HTTPException(status_code=404, detail="Contest not found.")
+    return row
+
+
+def _get_visible_contest(conn: sqlite3.Connection, contest_id: int,
+                         user: sqlite3.Row | None) -> sqlite3.Row:
+    """Contest fetch for student-facing endpoints: an unpublished
+    contest is a plain 404 for non-admins (join, leaderboard, submit
+    and proctoring included — not just the detail page)."""
+    row = _get_contest(conn, contest_id)
+    if not row["is_published"] and not (user and user["role"] == "admin"):
         raise HTTPException(status_code=404, detail="Contest not found.")
     return row
 
@@ -458,16 +562,9 @@ def list_contests(request: Request) -> dict:
 def get_contest(contest_id: int, request: Request) -> dict:
     user = current_user(request)
     with db.connect() as conn:
-        row = _get_contest(conn, contest_id)
-        if not row["is_published"] and not (user and user["role"] == "admin"):
-            raise HTTPException(status_code=404, detail="Contest not found.")
-        contest = _contest_dict(conn, row, user)
-        # Problem statements are hidden until the contest starts (non-admin).
-        if contest["status"] == "upcoming" and not (user and user["role"] == "admin"):
-            contest["problems"] = [
-                {**p, "title": "Locked until contest starts", "slug": p["slug"]}
-                for p in contest["problems"]]
-        return {"contest": contest}
+        row = _get_visible_contest(conn, contest_id, user)
+        # Upcoming problem titles/slugs are masked in _contest_dict.
+        return {"contest": _contest_dict(conn, row, user)}
 
 
 @router.post("/api/admin/contests", status_code=201)
@@ -485,14 +582,22 @@ def admin_create_contest(req: ContestIn, request: Request) -> dict:
                                 detail=f"A contest with slug '{req.slug}' already exists.")
         problem_rows = []
         for item in req.problems:
-            problem_rows.append((get_problem_or_404(conn, item.slug), item.points))
+            problem_rows.append((get_problem_or_404(conn, item.slug, admin),
+                             item.points))
+        proctor = req.proctoring_config()
         cur = conn.execute(
             "INSERT INTO contests (slug, title, description, starts_at, ends_at,"
-            " penalty_minutes, freeze_minutes, is_published, created_by)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " penalty_minutes, freeze_minutes, is_published, created_by,"
+            " proctoring_enabled, proctor_mode, proctor_max_warnings,"
+            " proctor_camera_required, proctor_fullscreen_required,"
+            " proctor_copy_paste)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (req.slug.strip().lower(), req.title, req.description, fmt_dt(starts),
              fmt_dt(ends), req.penalty_minutes, req.freeze_minutes,
-             int(req.is_published), admin["id"]))
+             int(req.is_published), admin["id"],
+             int(proctor.enabled), proctor.mode, proctor.max_warnings,
+             int(proctor.camera_required), int(proctor.fullscreen_required),
+             proctor.copy_paste))
         contest_id = cur.lastrowid
         for order, (problem, points) in enumerate(problem_rows):
             conn.execute(
@@ -517,7 +622,7 @@ def admin_delete_contest(contest_id: int, request: Request) -> dict:
 def join_contest(contest_id: int, request: Request) -> dict:
     user = require_user(request)
     with db.connect() as conn:
-        row = _get_contest(conn, contest_id)
+        row = _get_visible_contest(conn, contest_id, user)
         if contest_status(row) == "ended":
             raise HTTPException(status_code=409, detail="This contest has ended.")
         conn.execute(
@@ -589,29 +694,32 @@ def contest_leaderboard(conn: sqlite3.Connection, contest: sqlite3.Row,
     return board
 
 
+def _board_for_viewer(conn: sqlite3.Connection, contest: sqlite3.Row,
+                      user: sqlite3.Row | None) -> tuple[list[dict], bool, str]:
+    """Leaderboard as this viewer may see it. During the freeze window
+    non-admins get the board as of the freeze moment — this MUST be
+    used for every board handed to a student, including the board in
+    the contest-submit response (returning the live board there would
+    bypass the freeze completely). Admins always see the live board."""
+    status = contest_status(contest)
+    if status == "running" and contest["freeze_minutes"]:
+        freeze_at = parse_dt(contest["ends_at"]) - timedelta(
+            minutes=contest["freeze_minutes"])
+        if now_utc() >= freeze_at and not (user and user["role"] == "admin"):
+            return _leaderboard_as_of(conn, contest, freeze_at), True, status
+    board = contest_leaderboard(conn, contest)
+    if status == "ended":
+        _finalize_rating(conn, contest, board)
+        board = contest_leaderboard(conn, contest)
+    return board, False, status
+
+
 @router.get("/api/contests/{contest_id}/leaderboard")
 def get_leaderboard(contest_id: int, request: Request) -> dict:
     user = current_user(request)
     with db.connect() as conn:
-        contest = _get_contest(conn, contest_id)
-        status = contest_status(contest)
-        frozen = False
-        at = now_utc()
-        if status == "running" and contest["freeze_minutes"]:
-            freeze_at = parse_dt(contest["ends_at"]) - timedelta(
-                minutes=contest["freeze_minutes"])
-            if at >= freeze_at and not (user and user["role"] == "admin"):
-                frozen = True
-                # Frozen board = state at freeze moment: only submissions
-                # created before freeze_at count. Implement by filtering in
-                # a temp view through a cutoff query.
-                board = _leaderboard_as_of(conn, contest, freeze_at)
-                return {"leaderboard": board, "frozen": True, "status": status,
-                        "server_now": fmt_dt(at)}
-        board = contest_leaderboard(conn, contest)
-        if status == "ended":
-            _finalize_rating(conn, contest, board)
-            board = contest_leaderboard(conn, contest)
+        contest = _get_visible_contest(conn, contest_id, user)
+        board, frozen, status = _board_for_viewer(conn, contest, user)
     return {"leaderboard": board, "frozen": frozen, "status": status,
             "server_now": fmt_dt(now_utc())}
 
@@ -709,13 +817,616 @@ def _finalize_rating(conn: sqlite3.Connection, contest: sqlite3.Row,
                  (contest["id"],))
 
 
+# --------------------------------------------------------------------------
+# Integrity Engine — always-on contest proctoring (v5)
+#
+# FIXED, not optional: every contest is proctored in enforce mode with
+# camera + mic + identity snapshot + fullscreen + copy/paste blocked.
+# Admins may only tune max_warnings. Practice is never proctored.
+# All detection runs on the student's device; only events (never video
+# or audio) reach the server. The server computes an explainable
+# integrity score (app/integrity.py), auto-locks at score < 50 or when
+# warning episodes reach max_warnings, and detects client tampering
+# via rotating-nonce heartbeats with sequence numbers.
+# --------------------------------------------------------------------------
+
+PROCTOR_EVENT_TYPES = integrity_mod.ALL_EVENT_TYPES
+PROCTOR_RATE_LIMIT_PER_MINUTE = 120
+HEARTBEAT_GAP_SECONDS = 75          # client beats every 20s
+CLOCK_SKEW_LIMIT_SECONDS = 120
+
+
+def proctor_severity(event_type: str, config: dict | None = None) -> str:
+    return integrity_mod.severity(event_type)
+
+
+def _proctor_session(conn, contest_id, user_id):
+    return conn.execute(
+        "SELECT * FROM proctor_sessions WHERE contest_id = ? AND user_id = ?",
+        (contest_id, user_id)).fetchone()
+
+
+def _student_events(conn, contest_id, user_id):
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM proctor_events WHERE contest_id = ? AND user_id = ?"
+        " ORDER BY id", (contest_id, user_id)).fetchall()]
+
+
+def _integrity_for(conn, contest, user_id, decay=True):
+    events = _student_events(conn, contest["id"], user_id)
+    result = integrity_mod.score_events(events, now=now_utc(), decay=decay)
+    result["events"] = events
+    return result
+
+
+def _maybe_lock(conn, contest, user_id, integrity):
+    """Auto-lock: score below threshold OR warning episodes at limit.
+    Lock is sticky; returns (locked, reason)."""
+    config = _proctor_config(contest)
+    session = _proctor_session(conn, contest["id"], user_id)
+    if session is not None and session["locked"]:
+        return True, session["lock_reason"] or "Locked by Integrity Engine."
+    reason = ""
+    if integrity["score"] < integrity_mod.LOCK_SCORE:
+        reason = (f"Integrity score {integrity['score']} fell below "
+                  f"{int(integrity_mod.LOCK_SCORE)}.")
+    elif integrity["warning_episodes"] >= config["max_warnings"]:
+        reason = (f"Warning limit reached "
+                  f"({integrity['warning_episodes']}/{config['max_warnings']} episodes).")
+    if reason:
+        conn.execute(
+            "INSERT INTO proctor_sessions (contest_id, user_id, locked,"
+            " locked_at, lock_reason) VALUES (?, ?, 1, datetime('now'), ?)"
+            " ON CONFLICT(contest_id, user_id) DO UPDATE SET locked = 1,"
+            " locked_at = COALESCE(proctor_sessions.locked_at,"
+            " excluded.locked_at), lock_reason = excluded.lock_reason",
+            (contest["id"], user_id, reason))
+        return True, reason
+    return False, ""
+
+
+def _sync_session_score(conn, contest, user_id, integrity, locked):
+    band = integrity_mod.band_for(integrity["score"], locked)
+    conn.execute(
+        "INSERT INTO proctor_sessions (contest_id, user_id, integrity_score,"
+        " band) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(contest_id, user_id) DO UPDATE SET"
+        " integrity_score = excluded.integrity_score, band = excluded.band",
+        (contest["id"], user_id, integrity["score"], band))
+    return band
+
+
+def _record_event(conn, contest_id, user_id, event_type, detail="",
+                  seq=None, client_ts=None, meta=None):
+    cur = conn.execute(
+        "INSERT INTO proctor_events (contest_id, user_id, event_type, detail,"
+        " severity, seq, client_ts, weight, meta_json)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (contest_id, user_id, event_type, (detail or "")[:500],
+         integrity_mod.severity(event_type), seq, client_ts,
+         integrity_mod.EVENT_WEIGHTS.get(event_type, 0),
+         json.dumps(meta or {})))
+    return cur.lastrowid
+
+
+def _proctor_state(conn, contest, user_id, with_breakdown=False):
+    config = _proctor_config(contest)
+    session = _proctor_session(conn, contest["id"], user_id)
+    integrity = _integrity_for(conn, contest, user_id)
+    locked = bool(session and session["locked"])
+    warnings = sum(1 for e in integrity["events"]
+                   if e["severity"] == "warning")
+    messages = [dict(r) for r in conn.execute(
+        "SELECT id, kind, body, created_at FROM proctor_messages"
+        " WHERE contest_id = ? AND user_id = ? AND seen_at IS NULL"
+        " ORDER BY id", (contest["id"], user_id)).fetchall()]
+    state = {
+        "contest_id": contest["id"], "proctoring": config,
+        "mode": "enforce", "always_on": True,
+        "max_warnings": config["max_warnings"],
+        "warning_count": warnings,
+        "warning_episodes": integrity["warning_episodes"],
+        "remaining_warnings": max(
+            0, config["max_warnings"] - integrity["warning_episodes"]),
+        "total_events": len(integrity["events"]),
+        "integrity_score": integrity["score"],
+        "band": integrity_mod.band_for(integrity["score"], locked),
+        "lock_score": integrity_mod.LOCK_SCORE,
+        "consented": bool(session and session["consented_at"]),
+        "consented_at": session["consented_at"] if session else None,
+        "precheck": db.loads(session["precheck_json"], {}) if session else {},
+        "locked": locked,
+        "locked_at": session["locked_at"] if session else None,
+        "lock_reason": (session["lock_reason"] if session else "") or "",
+        "last_heartbeat_at": session["last_heartbeat_at"] if session else None,
+        "current_problem": (session["current_problem"] if session else "") or "",
+        "messages": messages,
+    }
+    if with_breakdown:
+        state["score_breakdown"] = integrity["episodes"]
+        state["total_deduction"] = integrity["total_deduction"]
+    return state
+
+
+def _proctor_submit_guard(conn, contest, user):
+    """Every contest submission requires a passed pre-check and an
+    unlocked Integrity Engine session. Admins are exempt (they run the
+    contest); practice submissions never reach this guard."""
+    if user["role"] == "admin":
+        return
+    session = _proctor_session(conn, contest["id"], user["id"])
+    if session is not None and session["locked"]:
+        raise HTTPException(
+            status_code=403,
+            detail="You are locked by the Integrity Engine: "
+                   + (session["lock_reason"] or "warning limit reached.")
+                   + " Submissions are closed for this contest.")
+    if session is None or not session["consented_at"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Integrity Engine pre-check is required before "
+                   "submitting. Complete camera, mic, identity and "
+                   "fullscreen checks first.")
+
+
+class ProctorConsentIn(BaseModel):
+    precheck: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/api/contests/{contest_id}/proctor/consent")
+def proctor_consent(contest_id: int, req: ProctorConsentIn, request: Request):
+    user = require_user(request)
+    if len(json.dumps(req.precheck)) > 4_000:
+        raise HTTPException(status_code=422, detail="Precheck payload too large.")
+    with db.connect() as conn:
+        contest = _get_visible_contest(conn, contest_id, user)
+        # Mandatory pre-check: no pass, no entry. Every signal true.
+        required = ("camera", "mic", "fullscreen", "identity", "consent")
+        missing = [k for k in required if not req.precheck.get(k)]
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail="Integrity Engine pre-check incomplete: "
+                       + ", ".join(missing) + " required. Proctoring is "
+                       "always-on for every contest and cannot be skipped.")
+        if contest_status(contest) == "ended":
+            raise HTTPException(status_code=409, detail="This contest has ended.")
+        joined = conn.execute(
+            "SELECT 1 FROM contest_participants WHERE contest_id = ? AND user_id = ?",
+            (contest_id, user["id"])).fetchone()
+        if not joined and user["role"] != "admin":
+            raise HTTPException(status_code=403,
+                                detail="Join the contest before the pre-check.")
+        existing = _proctor_session(conn, contest_id, user["id"])
+        already = bool(existing and existing["consented_at"])
+        nonce = secrets.token_hex(16)
+        conn.execute(
+            "INSERT INTO proctor_sessions (contest_id, user_id, consented_at,"
+            " precheck_json, heartbeat_nonce, last_seq)"
+            " VALUES (?, ?, datetime('now'), ?, ?, 0)"
+            " ON CONFLICT(contest_id, user_id) DO UPDATE SET"
+            " consented_at = COALESCE(proctor_sessions.consented_at,"
+            " excluded.consented_at), precheck_json = excluded.precheck_json,"
+            " heartbeat_nonce = excluded.heartbeat_nonce, last_seq = 0",
+            (contest_id, user["id"], json.dumps(req.precheck), nonce))
+        if not already:
+            _record_event(conn, contest_id, user["id"], "consent")
+            _record_event(conn, contest_id, user["id"], "precheck_passed",
+                          "camera+mic+fullscreen+identity")
+            _record_event(conn, contest_id, user["id"], "identity_verified",
+                          "snapshot captured and hashed on device")
+        state = _proctor_state(conn, contest, user["id"], with_breakdown=True)
+    return {"ok": True, "already_consented": already,
+            "heartbeat_nonce": nonce, "heartbeat_seconds": 20, **state}
+
+
+class ProctorEventIn(BaseModel):
+    event_type: str = Field(max_length=60)
+    detail: str = Field(default="", max_length=500)
+    seq: int | None = Field(default=None, ge=0)
+    client_ts: str | None = Field(default=None, max_length=40)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/api/contests/{contest_id}/proctor/events")
+def proctor_event(contest_id: int, req: ProctorEventIn, request: Request):
+    user = require_user(request)
+    if req.event_type not in integrity_mod.EVENT_WEIGHTS:
+        raise HTTPException(status_code=422,
+                            detail=f"Unknown proctoring event: {req.event_type}")
+    if len(json.dumps(req.meta)) > 2_000:
+        raise HTTPException(status_code=422, detail="Event meta too large.")
+    with db.connect() as conn:
+        contest = _get_visible_contest(conn, contest_id, user)
+        status = contest_status(contest)
+        if status != "running":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Contest is {status}; proctoring events are only "
+                       "accepted while it is running.")
+        joined = conn.execute(
+            "SELECT 1 FROM contest_participants WHERE contest_id = ? AND user_id = ?",
+            (contest_id, user["id"])).fetchone()
+        if not joined:
+            raise HTTPException(
+                status_code=403,
+                detail="Only contest participants can send proctoring events.")
+        recent = conn.execute(
+            "SELECT COUNT(*) c FROM proctor_events WHERE contest_id = ?"
+            " AND user_id = ? AND event_type NOT IN"
+            " ('consent', 'precheck_passed', 'identity_verified')"
+            " AND created_at > datetime('now', '-60 seconds')",
+            (contest_id, user["id"])).fetchone()["c"]
+        if recent >= PROCTOR_RATE_LIMIT_PER_MINUTE:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many proctoring events. Slow down and retry.")
+        event_id = _record_event(conn, contest_id, user["id"], req.event_type,
+                                 req.detail.strip(), seq=req.seq,
+                                 client_ts=req.client_ts, meta=req.meta)
+        integrity = _integrity_for(conn, contest, user["id"])
+        locked, reason = _maybe_lock(conn, contest, user["id"], integrity)
+        _sync_session_score(conn, contest, user["id"], integrity, locked)
+        state = _proctor_state(conn, contest, user["id"], with_breakdown=True)
+    return {"ok": True, "event_id": event_id, "event_type": req.event_type,
+            "severity": integrity_mod.severity(req.event_type),
+            "label": integrity_mod.EVENT_LABELS.get(req.event_type, req.event_type),
+            **state}
+
+
+class ProctorHeartbeatIn(BaseModel):
+    seq: int = Field(ge=1)
+    nonce: str = Field(min_length=8, max_length=128)
+    client_ts: str | None = Field(default=None, max_length=40)
+    current_problem: str = Field(default="", max_length=120)
+    signals: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/api/contests/{contest_id}/proctor/heartbeat")
+def proctor_heartbeat(contest_id: int, req: ProctorHeartbeatIn,
+                      request: Request):
+    """Anti-tamper heartbeat: rotating nonce (replay = flagged),
+    monotonic sequence (gap = flagged), server-side gap detection
+    (client killed/disabled = flagged), clock-skew check."""
+    user = require_user(request)
+    with db.connect() as conn:
+        contest = _get_visible_contest(conn, contest_id, user)
+        if contest_status(contest) != "running":
+            raise HTTPException(status_code=409,
+                                detail="Contest is not running.")
+        session = _proctor_session(conn, contest_id, user["id"])
+        if session is None or not session["consented_at"]:
+            raise HTTPException(status_code=403,
+                                detail="Complete the pre-check first.")
+        now = now_utc()
+        tamper = []
+        if not session["heartbeat_nonce"] or not secrets.compare_digest(
+                str(session["heartbeat_nonce"]), req.nonce):
+            tamper.append(("nonce_mismatch", "heartbeat nonce replay/mismatch"))
+        last_seq = session["last_seq"] or 0
+        if req.seq <= last_seq:
+            tamper.append(("seq_gap", f"sequence replay {req.seq} <= {last_seq}"))
+        elif req.seq > last_seq + 1:
+            tamper.append(("seq_gap",
+                           f"sequence jumped {last_seq} -> {req.seq}"))
+        if session["last_heartbeat_at"]:
+            last = datetime.strptime(session["last_heartbeat_at"],
+                                     "%Y-%m-%d %H:%M:%S")
+            gap = (now - last).total_seconds()
+            if gap > HEARTBEAT_GAP_SECONDS:
+                tamper.append(("heartbeat_gap",
+                               f"no heartbeat for {int(gap)}s"))
+        if req.client_ts:
+            try:
+                client_now = datetime.strptime(
+                    req.client_ts.replace("T", " ")[:19], "%Y-%m-%d %H:%M:%S")
+                skew = abs((now - client_now).total_seconds())
+                if skew > CLOCK_SKEW_LIMIT_SECONDS:
+                    tamper.append(("clock_skew", f"clock skew {int(skew)}s"))
+            except ValueError:
+                pass
+        for etype, detail in tamper:
+            _record_event(conn, contest_id, user["id"], etype, detail,
+                          seq=req.seq, client_ts=req.client_ts)
+        next_nonce = secrets.token_hex(16)
+        conn.execute(
+            "UPDATE proctor_sessions SET heartbeat_nonce = ?, last_seq = ?,"
+            " last_heartbeat_at = ?, current_problem = ?, signals_json = ?"
+            " WHERE contest_id = ? AND user_id = ?",
+            (next_nonce, max(req.seq, last_seq), fmt_dt(now),
+             req.current_problem[:120], json.dumps(req.signals)[:2000],
+             contest_id, user["id"]))
+        integrity = _integrity_for(conn, contest, user["id"])
+        locked, _reason = _maybe_lock(conn, contest, user["id"], integrity)
+        _sync_session_score(conn, contest, user["id"], integrity, locked)
+        state = _proctor_state(conn, contest, user["id"], with_breakdown=True)
+        if state["messages"]:
+            conn.execute(
+                "UPDATE proctor_messages SET seen_at = datetime('now')"
+                " WHERE contest_id = ? AND user_id = ? AND seen_at IS NULL",
+                (contest_id, user["id"]))
+    return {"ok": True, "next_nonce": next_nonce,
+            "server_now": fmt_dt(now), "tamper_events": [t for t, _ in tamper],
+            **state}
+
+
+@router.get("/api/contests/{contest_id}/proctor/status")
+def proctor_status(contest_id: int, request: Request):
+    user = require_user(request)
+    with db.connect() as conn:
+        contest = _get_visible_contest(conn, contest_id, user)
+        state = _proctor_state(conn, contest, user["id"], with_breakdown=True)
+        state["joined"] = bool(conn.execute(
+            "SELECT 1 FROM contest_participants WHERE contest_id = ? AND user_id = ?",
+            (contest_id, user["id"])).fetchone())
+        state["contest_status"] = contest_status(contest)
+    return state
+
+
+def _integrity_student_rows(conn, contest):
+    """Per-student integrity summary shared by live monitor + report."""
+    config = _proctor_config(contest)
+    people = conn.execute(
+        "SELECT u.id, u.username, u.display_name FROM users u WHERE u.id IN ("
+        " SELECT user_id FROM contest_participants WHERE contest_id = ?"
+        " UNION SELECT user_id FROM proctor_sessions WHERE contest_id = ?"
+        " UNION SELECT user_id FROM proctor_events WHERE contest_id = ?)",
+        (contest["id"], contest["id"], contest["id"])).fetchall()
+    participants = {r["user_id"] for r in conn.execute(
+        "SELECT user_id FROM contest_participants WHERE contest_id = ?",
+        (contest["id"],)).fetchall()}
+    sessions = {r["user_id"]: r for r in conn.execute(
+        "SELECT * FROM proctor_sessions WHERE contest_id = ?",
+        (contest["id"],)).fetchall()}
+    similarity_counts = {r["user_id"]: r["c"] for r in conn.execute(
+        "SELECT s.user_id, COUNT(*) c FROM similarity_flags f"
+        " JOIN submissions s ON s.id IN (f.submission_a, f.submission_b)"
+        " WHERE f.contest_id = ? AND s.user_id IS NOT NULL"
+        " GROUP BY s.user_id", (contest["id"],)).fetchall()}
+    solved = {r["user_id"]: r["c"] for r in conn.execute(
+        "SELECT user_id, COUNT(DISTINCT problem_id) c FROM submissions"
+        " WHERE contest_id = ? AND verdict = 'Accepted' AND user_id IS NOT NULL"
+        " GROUP BY user_id", (contest["id"],)).fetchall()}
+    now = now_utc()
+    students = []
+    for person in people:
+        integrity = _integrity_for(conn, contest, person["id"])
+        session = sessions.get(person["id"])
+        locked = bool(session and session["locked"])
+        events = integrity["events"]
+        counts: dict[str, int] = {}
+        for e in events:
+            counts[e["event_type"]] = counts.get(e["event_type"], 0) + 1
+        warnings = sum(1 for e in events if e["severity"] == "warning")
+        sim = similarity_counts.get(person["id"], 0)
+        heartbeat_age = None
+        if session and session["last_heartbeat_at"]:
+            heartbeat_age = int((now - datetime.strptime(
+                session["last_heartbeat_at"], "%Y-%m-%d %H:%M:%S")
+            ).total_seconds())
+        last_event = events[-1] if events else None
+        students.append({
+            "user_id": person["id"], "username": person["username"],
+            "display_name": person["display_name"] or person["username"],
+            "joined": person["id"] in participants,
+            "integrity_score": integrity["score"],
+            "band": integrity_mod.band_for(integrity["score"], locked),
+            "warnings": warnings,
+            "warning_episodes": integrity["warning_episodes"],
+            "max_warnings": config["max_warnings"],
+            "total_events": len(events), "event_counts": counts,
+            "score_breakdown": integrity["episodes"],
+            "total_deduction": integrity["total_deduction"],
+            "consented": bool(session and session["consented_at"]),
+            "consented_at": session["consented_at"] if session else None,
+            "precheck": db.loads(session["precheck_json"], {}) if session else {},
+            "locked": locked,
+            "locked_at": session["locked_at"] if session else None,
+            "lock_reason": (session["lock_reason"] if session else "") or "",
+            "similarity_flags": sim,
+            "flagged": bool(locked or sim > 0 or integrity["score"] < 85),
+            "current_problem": (session["current_problem"] if session else "") or "",
+            "signals": db.loads(session["signals_json"], {}) if session else {},
+            "last_heartbeat_at": session["last_heartbeat_at"] if session else None,
+            "heartbeat_age_seconds": heartbeat_age,
+            "heartbeat_stale": bool(
+                contest_status(contest) == "running"
+                and session and session["consented_at"]
+                and (heartbeat_age is None
+                     or heartbeat_age > HEARTBEAT_GAP_SECONDS)),
+            "last_event": ({k: last_event[k] for k in
+                            ("id", "event_type", "detail", "severity",
+                             "created_at")} if last_event else None),
+            "last_event_at": last_event["created_at"] if last_event else None,
+            "solved": solved.get(person["id"], 0),
+            "typing_summary": {
+                k: counts.get(k, 0) for k in
+                ("typing_burst", "inhuman_typing", "code_chunk", "paste")},
+            "recommendation": integrity_mod.recommendation(
+                integrity["score"], locked, sim,
+                integrity["warning_episodes"]),
+        })
+    band_order = {"Locked": 0, "Flagged": 1, "Watch": 2, "Clean": 3}
+    students.sort(key=lambda s: (band_order.get(s["band"], 9),
+                                 s["integrity_score"], s["username"]))
+    return students
+
+
+@router.get("/api/admin/contests/{contest_id}/integrity-live")
+def admin_integrity_live(contest_id: int, request: Request):
+    """Real-time monitoring feed (admin polls; flagged students first)."""
+    require_admin(request)
+    with db.connect() as conn:
+        contest = _get_contest(conn, contest_id)
+        students = _integrity_student_rows(conn, contest)
+    return {
+        "contest": {"id": contest["id"], "title": contest["title"],
+                    "status": contest_status(contest),
+                    "proctoring": _proctor_config(contest)},
+        "server_now": fmt_dt(now_utc()),
+        "summary": {
+            "students": len(students),
+            "clean": sum(1 for s in students if s["band"] == "Clean"),
+            "watch": sum(1 for s in students if s["band"] == "Watch"),
+            "flagged": sum(1 for s in students if s["band"] == "Flagged"),
+            "locked": sum(1 for s in students if s["band"] == "Locked"),
+            "heartbeat_stale": sum(1 for s in students
+                                   if s["heartbeat_stale"]),
+        },
+        "students": students,
+    }
+
+
+class AdminProctorActionIn(BaseModel):
+    action: Literal["warn", "message", "lock", "unlock"]
+    body: str = Field(default="", max_length=500)
+
+
+@router.post("/api/admin/contests/{contest_id}/proctor/{user_id}/action")
+def admin_proctor_action(contest_id: int, user_id: int,
+                         req: AdminProctorActionIn, request: Request):
+    require_admin(request)
+    with db.connect() as conn:
+        contest = _get_contest(conn, contest_id)
+        target = conn.execute("SELECT id FROM users WHERE id = ?",
+                              (user_id,)).fetchone()
+        if target is None:
+            raise HTTPException(status_code=404, detail="Student not found.")
+        body = req.body.strip()
+        if req.action == "warn":
+            _record_event(conn, contest_id, user_id, "admin_warning",
+                          body or "Warning issued by admin")
+            conn.execute(
+                "INSERT INTO proctor_messages (contest_id, user_id, kind, body)"
+                " VALUES (?, ?, 'warning', ?)",
+                (contest_id, user_id,
+                 body or "Admin warning: stay within contest rules."))
+        elif req.action == "message":
+            if not body:
+                raise HTTPException(status_code=422,
+                                    detail="Message body required.")
+            _record_event(conn, contest_id, user_id, "admin_message", body)
+            conn.execute(
+                "INSERT INTO proctor_messages (contest_id, user_id, kind, body)"
+                " VALUES (?, ?, 'message', ?)", (contest_id, user_id, body))
+        elif req.action == "lock":
+            reason = body or "Locked by admin."
+            conn.execute(
+                "INSERT INTO proctor_sessions (contest_id, user_id, locked,"
+                " locked_at, lock_reason) VALUES (?, ?, 1, datetime('now'), ?)"
+                " ON CONFLICT(contest_id, user_id) DO UPDATE SET locked = 1,"
+                " locked_at = COALESCE(proctor_sessions.locked_at,"
+                " excluded.locked_at), lock_reason = excluded.lock_reason",
+                (contest_id, user_id, reason))
+            conn.execute(
+                "INSERT INTO proctor_messages (contest_id, user_id, kind, body)"
+                " VALUES (?, ?, 'lock', ?)", (contest_id, user_id, reason))
+        else:  # unlock
+            conn.execute(
+                "UPDATE proctor_sessions SET locked = 0, locked_at = NULL,"
+                " lock_reason = '' WHERE contest_id = ? AND user_id = ?",
+                (contest_id, user_id))
+            conn.execute(
+                "INSERT INTO proctor_messages (contest_id, user_id, kind, body)"
+                " VALUES (?, ?, 'unlock', ?)",
+                (contest_id, user_id, body or "Admin unlocked your contest."))
+        integrity = _integrity_for(conn, contest, user_id)
+        locked, _r = (False, "") if req.action == "unlock" else \
+            _maybe_lock(conn, contest, user_id, integrity)
+        _sync_session_score(conn, contest, user_id, integrity, locked)
+        state = _proctor_state(conn, contest, user_id, with_breakdown=True)
+    return {"ok": True, "action": req.action, "user_id": user_id, **state}
+
+
+@router.get("/api/admin/contests/{contest_id}/proctor-report")
+def admin_proctor_report(contest_id: int, request: Request):
+    require_admin(request)
+    with db.connect() as conn:
+        contest = _get_contest(conn, contest_id)
+        students = _integrity_student_rows(conn, contest)
+        events = conn.execute(
+            "SELECT e.id, e.user_id, u.username, e.event_type, e.detail,"
+            " e.severity, e.weight, e.seq, e.created_at FROM proctor_events e"
+            " JOIN users u ON u.id = e.user_id WHERE e.contest_id = ?"
+            " ORDER BY e.id DESC LIMIT 1000", (contest_id,)).fetchall()
+        flags = conn.execute(
+            "SELECT f.*, ua.username user_a, ub.username user_b, p.slug,"
+            " p.title, c.title contest_title FROM similarity_flags f"
+            " JOIN submissions sa ON sa.id = f.submission_a"
+            " JOIN submissions sb ON sb.id = f.submission_b"
+            " LEFT JOIN users ua ON ua.id = sa.user_id"
+            " LEFT JOIN users ub ON ub.id = sb.user_id"
+            " JOIN problems p ON p.id = sa.problem_id"
+            " LEFT JOIN contests c ON c.id = f.contest_id"
+            " WHERE f.contest_id = ?"
+            " ORDER BY f.similarity DESC, f.id DESC LIMIT 200",
+            (contest_id,)).fetchall()
+    return {
+        "contest": {"id": contest["id"], "slug": contest["slug"],
+                    "title": contest["title"],
+                    "status": contest_status(contest),
+                    "starts_at": contest["starts_at"],
+                    "ends_at": contest["ends_at"],
+                    "proctoring": _proctor_config(contest)},
+        "summary": {
+            "participants": sum(1 for s in students if s["joined"]),
+            "students": len(students),
+            "consented": sum(1 for s in students if s["consented"]),
+            "locked": sum(1 for s in students if s["locked"]),
+            "flagged": sum(1 for s in students if s["flagged"]),
+            "total_events": sum(s["total_events"] for s in students),
+            "total_warnings": sum(s["warnings"] for s in students),
+        },
+        "students": students,
+        "events": [dict(e) for e in events],
+        "similarity_flags": [dict(f) for f in flags],
+        "similarity_threshold": SIMILARITY_THRESHOLD,
+        "event_labels": integrity_mod.EVENT_LABELS,
+    }
+
+
+@router.get("/api/admin/contests/{contest_id}/integrity-report")
+def admin_integrity_report_export(contest_id: int, request: Request,
+                                  format: str = "json"):
+    """Post-contest integrity report, exportable as JSON or CSV."""
+    require_admin(request)
+    with db.connect() as conn:
+        contest = _get_contest(conn, contest_id)
+        students = _integrity_student_rows(conn, contest)
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["username", "display_name", "integrity_score",
+                         "band", "warning_episodes", "warnings",
+                         "total_events", "similarity_flags", "locked",
+                         "lock_reason", "solved", "recommendation",
+                         "score_breakdown"])
+        for s in students:
+            breakdown = "; ".join(
+                f"{ep['event_type']} x{ep['count']} (-{ep['points']})"
+                for ep in s["score_breakdown"])
+            writer.writerow([s["username"], s["display_name"],
+                             s["integrity_score"], s["band"],
+                             s["warning_episodes"], s["warnings"],
+                             s["total_events"], s["similarity_flags"],
+                             int(s["locked"]), s["lock_reason"], s["solved"],
+                             s["recommendation"], breakdown])
+        return Response(
+            content=buf.getvalue(), media_type="text/csv",
+            headers={"Content-Disposition":
+                     f'attachment; filename="integrity-contest-{contest_id}.csv"'})
+    return {"contest": {"id": contest["id"], "title": contest["title"],
+                        "status": contest_status(contest)},
+            "generated_at": fmt_dt(now_utc()), "students": students}
+
+
 @router.post("/api/contests/{contest_id}/submit")
 def contest_submit(contest_id: int, req: ContestSubmitIn,
                    request: Request) -> dict:
     user = require_user(request)
     language = resolve_language(req.language, req.code)
     with db.connect() as conn:
-        contest = _get_contest(conn, contest_id)
+        contest = _get_visible_contest(conn, contest_id, user)
         status = contest_status(contest)
         if status == "upcoming":
             raise HTTPException(status_code=409,
@@ -731,11 +1442,20 @@ def contest_submit(contest_id: int, req: ContestSubmitIn,
         if not joined and user["role"] != "admin":
             raise HTTPException(status_code=403,
                                 detail="Join the contest before submitting.")
-        problem = get_problem_or_404(conn, req.problem_slug)
+        _proctor_submit_guard(conn, contest, user)
+        # Draft problems deliberately placed in this contest by an admin
+        # are submittable by joined students (allow_draft), but a draft
+        # that is NOT in the contest stays a plain 404.
+        problem = get_problem_or_404(conn, req.problem_slug, user,
+                                     allow_draft=True)
         in_contest = conn.execute(
             "SELECT points FROM contest_problems WHERE contest_id = ? AND problem_id = ?",
             (contest_id, problem["id"])).fetchone()
         if in_contest is None:
+            if not problem["is_published"] and user["role"] != "admin":
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Problem not found: {req.problem_slug}")
             raise HTTPException(status_code=422,
                                 detail="This problem is not part of the contest.")
         tests = db.get_tests(conn, problem["id"])
@@ -744,17 +1464,26 @@ def contest_submit(contest_id: int, req: ContestSubmitIn,
         hidden = [{"input": t["input"], "output": t["expected_output"]}
                   for t in tests if not t["is_visible"]]
         time_limit = problem["time_limit_ms"] / 1000
-    result = judge_engine.judge(language, req.code, visible + hidden,
-                                reveal_count=len(visible), time_limit=time_limit)
+    try:
+        with security_mod.judge_slot(request, user):
+            result = judge_engine.judge(language, req.code, visible + hidden,
+                                        reveal_count=len(visible),
+                                        time_limit=time_limit)
+    except security_mod.RateLimitExceeded as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail=exc.message) from exc
     with db.connect() as conn:
         # Re-check the clock after judging: a submission that finishes after
         # the end still counts only if it started in time; we enforce on
         # record time to keep it strict and simple.
-        contest = _get_contest(conn, contest_id)
+        contest = _get_visible_contest(conn, contest_id, user)
         if contest_status(contest) == "ended":
             raise HTTPException(
                 status_code=409,
                 detail="Contest ended while judging. Submission not recorded.")
+        # A lock landing while judging (events from the same student)
+        # also stops the submission from being recorded.
+        _proctor_submit_guard(conn, contest, user)
         cur = conn.execute(
             "INSERT INTO submissions (user_id, problem_id, language, code, verdict,"
             " passed, total, runtime_ms, memory_kb, source, contest_id)"
@@ -763,16 +1492,19 @@ def contest_submit(contest_id: int, req: ContestSubmitIn,
              result.passed, result.total, result.runtime_ms, result.memory_kb,
              contest_id))
         submission_id = cur.lastrowid
-        percentile = (runtime_percentile(conn, problem["id"], result.runtime_ms)
+        percentile = (runtime_percentile(conn, problem["id"],
+                                         result.runtime_ms,
+                                         exclude_submission_id=submission_id)
                       if result.verdict == "Accepted" else None)
         flags = _check_similarity(conn, contest_id, submission_id, user["id"],
                                   problem["id"], language, req.code)
-        board = contest_leaderboard(conn, contest)
+        # Freeze-aware: the submit response must not bypass the freeze.
+        board, frozen, _status = _board_for_viewer(conn, contest, user)
     from dataclasses import asdict
     body = asdict(result)
     body.update({"submission_id": submission_id, "contest_id": contest_id,
                  "percentile": percentile, "similarity_flags": flags,
-                 "leaderboard": board})
+                 "leaderboard": board, "frozen": frozen})
     return body
 
 
@@ -884,7 +1616,9 @@ def list_study_plans(request: Request) -> dict:
             items = conn.execute(
                 "SELECT spi.day, p.slug, p.title, p.difficulty FROM study_plan_items spi "
                 "JOIN problems p ON p.id = spi.problem_id WHERE spi.plan_id = ? "
-                "ORDER BY spi.day, spi.sort_order", (plan["id"],)).fetchall()
+                "AND (p.is_published = 1 OR ? = 'admin') "
+                "ORDER BY spi.day, spi.sort_order",
+                (plan["id"], user["role"] if user else "")).fetchall()
             solved_slugs = set()
             if user:
                 solved_slugs = {r["slug"] for r in conn.execute(
@@ -1065,7 +1799,7 @@ def admin_submissions_csv(request: Request) -> Response:
                      "problem_title", "language", "verdict", "passed", "total",
                      "runtime_ms", "memory_kb", "source", "contest_id"])
     for r in rows:
-        writer.writerow([r[k] for k in r.keys()])
+        writer.writerow([security_mod.csv_safe_cell(r[k]) for k in r.keys()])
     return Response(
         content=buffer.getvalue(), media_type="text/csv",
         headers={"Content-Disposition":

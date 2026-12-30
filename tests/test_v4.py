@@ -39,6 +39,14 @@ def _make_contest(admin_client, starts_delta_min=-5, ends_delta_min=60,
     return r.json()["contest"]
 
 
+
+def _consent(client, contest_id):
+    r = client.post(f"/api/contests/{contest_id}/proctor/consent",
+                    json={"precheck": {"camera": True, "mic": True, "fullscreen": True, "identity": True, "consent": True}})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 SUM_OK = "import sys\na,b=map(int,sys.stdin.read().split())\nprint(a+b)\n"
 SUM_WRONG = "print(0)\n"
 
@@ -86,6 +94,7 @@ def test_contest_lifecycle_and_leaderboard(admin_client, client):
     assert contest["status"] == "running"
     _register(client, "alice")
     assert client.post(f"/api/contests/{contest['id']}/join").status_code == 200
+    _consent(client, contest["id"])
     # wrong first (penalty), then correct
     r = client.post(f"/api/contests/{contest['id']}/submit", json={
         "problem_slug": "sum-of-two", "language": "python", "code": SUM_WRONG})
@@ -126,6 +135,7 @@ def test_contest_requires_join_and_membership(admin_client, client):
         "problem_slug": "sum-of-two", "language": "python", "code": SUM_OK})
     assert r.status_code == 403  # not joined
     client.post(f"/api/contests/{contest['id']}/join")
+    _consent(client, contest["id"])
     r = client.post(f"/api/contests/{contest['id']}/submit", json={
         "problem_slug": "fizzbuzz-range", "language": "python", "code": SUM_OK})
     assert r.status_code == 422  # not in contest
@@ -140,6 +150,7 @@ def test_contest_rating_finalizes_after_end(admin_client, client):
         _register(loser, "lose")
         for c in (winner, loser):
             c.post(f"/api/contests/{contest['id']}/join")
+            _consent(c, contest["id"])
         winner.post(f"/api/contests/{contest['id']}/submit", json={
             "problem_slug": "sum-of-two", "language": "python", "code": SUM_OK})
         # Move the contest into the past directly (server clock authority).
@@ -287,6 +298,7 @@ def test_similarity_flag_in_contest(admin_client):
         _register(b, "sim2")
         for c, code in ((a, code_a), (b, code_b)):
             c.post(f"/api/contests/{contest['id']}/join")
+            _consent(c, contest["id"])
             r = c.post(f"/api/contests/{contest['id']}/submit", json={
                 "problem_slug": "sum-of-two", "language": "python", "code": code})
             assert r.json()["verdict"] == "Accepted"

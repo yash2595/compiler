@@ -17,6 +17,7 @@ Admin endpoints always require an admin session — an API key is not admin.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from . import judge as judge_engine
 from . import detect as detect_mod
 from . import pdf_import
 from . import platform as platform_mod
+from . import security as security_mod
 from . import streaming
 from .problems import STARTERS
 from .seed import seed
@@ -52,15 +54,31 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="CodeArena Judge API", version="4.1.1", lifespan=lifespan)
+# CODEARENA_ENV=production (set it on Render / any HTTPS deployment)
+# disables the interactive docs and OpenAPI schema entirely; local
+# development keeps them. Evaluated once at startup, like the routes.
+_PRODUCTION = security_mod.is_production()
+app = FastAPI(
+    title="CodeArena Judge API", version="5.0.0", lifespan=lifespan,
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json")
 app.include_router(platform_mod.router)
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
+    # frame-ancestors * is deliberate: /embed must be iframable by
+    # MyLAT, so there is intentionally NO X-Frame-Options (it would
+    # break the embed). Restrict frame-ancestors to the MyLAT origin
+    # here if the embed ever gets a single fixed host.
     response.headers["Content-Security-Policy"] = "frame-ancestors *"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if security_mod.is_production():
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains")
     return response
 
 
@@ -211,7 +229,9 @@ def require_admin(request: Request) -> sqlite3.Row:
 
 
 def api_key_ok(request: Request) -> bool:
-    return bool(API_KEY) and request.headers.get("x-api-key") == API_KEY
+    provided = request.headers.get("x-api-key") or ""
+    return bool(API_KEY) and hmac.compare_digest(
+        provided.encode("utf-8"), API_KEY.encode("utf-8"))
 
 
 def judge_actor(request: Request) -> tuple[sqlite3.Row | None, str]:
@@ -225,10 +245,18 @@ def judge_actor(request: Request) -> tuple[sqlite3.Row | None, str]:
     raise HTTPException(status_code=401, detail="Please log in to run code.")
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _cookie_secure(request: Request) -> bool:
+    """Secure flag in production / on HTTPS; plain-HTTP local dev
+    (no CODEARENA_ENV) keeps working without it."""
+    return security_mod.is_production() or request.url.scheme == "https"
+
+
+def _set_session_cookie(request: Request, response: Response,
+                        token: str) -> None:
     response.set_cookie(auth_mod.SESSION_COOKIE, token,
                         max_age=auth_mod.SESSION_DAYS * 24 * 3600,
-                        httponly=True, samesite="lax", path="/")
+                        httponly=True, samesite="lax", path="/",
+                        secure=_cookie_secure(request))
 
 
 # --------------------------------------------------------------------------
@@ -240,13 +268,15 @@ def health() -> dict:
     with db.connect() as conn:
         problems = conn.execute(
             "SELECT COUNT(*) c FROM problems WHERE is_published = 1").fetchone()["c"]
-    return {"status": "ok", "service": "codearena-judge", "version": "4.1.1",
+    return {"status": "ok", "service": "codearena-judge", "version": "5.0.0",
             "languages": judge_engine.language_status(),
             "published_problems": problems,
             "api_key_configured": bool(API_KEY),
             "features": ["auto-language-detection", "live-terminal-sse",
                          "structured-errors", "admin-pdf-import",
-                         "contests", "editorials-hints", "discussion",
+                         "contests", "integrity-engine-always-on-proctoring",
+                         "integrity-score", "live-admin-monitoring",
+                         "editorials-hints", "discussion",
                          "runtime-percentile", "study-plans",
                          "similarity-flags", "rating"],
             "limits": {"max_concurrent_per_user": streaming.MAX_CONCURRENT_PER_USER,
@@ -254,7 +284,8 @@ def health() -> dict:
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(req: RegisterRequest, response: Response) -> dict:
+def register(req: RegisterRequest, request: Request,
+             response: Response) -> dict:
     with db.connect() as conn:
         clash = conn.execute(
             "SELECT id FROM users WHERE email = ? OR username = ?",
@@ -271,22 +302,30 @@ def register(req: RegisterRequest, response: Response) -> dict:
         user = conn.execute("SELECT * FROM users WHERE id = ?",
                             (cur.lastrowid,)).fetchone()
         token = auth_mod.create_session(conn, user["id"])
-    _set_session_cookie(response, token)
+    _set_session_cookie(request, response, token)
     return {"user": db.public_user(user)}
 
 
 @app.post("/api/auth/login")
-def login(req: LoginRequest, response: Response) -> dict:
+def login(req: LoginRequest, request: Request, response: Response) -> dict:
+    # Brute-force throttle: 10 failed logins/minute/IP, then 429.
+    # Successful logins do not count (classroom NAT safety).
+    try:
+        security_mod.check_login_allowed(request)
+    except security_mod.RateLimitExceeded as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail=exc.message) from exc
     with db.connect() as conn:
         user = conn.execute(
             "SELECT * FROM users WHERE email = ? OR username = ?",
             (req.identifier.lower(), req.identifier)).fetchone()
         if user is None or not auth_mod.verify_password(
                 req.password, user["password_hash"]):
+            security_mod.record_login_failure(request)
             raise HTTPException(status_code=401,
                                 detail="Invalid email/username or password.")
         token = auth_mod.create_session(conn, user["id"])
-    _set_session_cookie(response, token)
+    _set_session_cookie(request, response, token)
     return {"user": db.public_user(user)}
 
 
@@ -294,7 +333,9 @@ def login(req: LoginRequest, response: Response) -> dict:
 def logout(request: Request, response: Response) -> dict:
     with db.connect() as conn:
         auth_mod.delete_session(conn, request.cookies.get(auth_mod.SESSION_COOKIE))
-    response.delete_cookie(auth_mod.SESSION_COOKIE, path="/")
+    response.delete_cookie(auth_mod.SESSION_COOKIE, path="/",
+                           httponly=True, samesite="lax",
+                           secure=_cookie_secure(request))
     return {"ok": True}
 
 
@@ -417,14 +458,25 @@ def _load_for_judging(slug: str, user: sqlite3.Row | None):
     return row, visible, hidden
 
 
+def _judge_slot_or_429(request: Request, user):
+    """Batch-judge admission control (30/min + 2 concurrent per
+    user/IP, same caps as streaming). Returns the context manager."""
+    return security_mod.judge_slot(request, user)
+
+
 @app.post("/api/run")
 def run_visible(req: CodeRequest, request: Request) -> dict:
     user, _source = judge_actor(request)
     language, detection = resolve_language(req.language, req.code)
     row, visible, _hidden = _load_for_judging(req.problem_slug, user)
-    result = judge_engine.judge(language, req.code, visible,
-                                reveal_count=len(visible),
-                                time_limit=row["time_limit_ms"] / 1000)
+    try:
+        with _judge_slot_or_429(request, user):
+            result = judge_engine.judge(language, req.code, visible,
+                                        reveal_count=len(visible),
+                                        time_limit=row["time_limit_ms"] / 1000)
+    except security_mod.RateLimitExceeded as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail=exc.message) from exc
     body = asdict(result)
     body["detection"] = detection
     return body
@@ -436,9 +488,14 @@ def submit(req: CodeRequest, request: Request) -> dict:
     language, detection = resolve_language(req.language, req.code)
     row, visible, hidden = _load_for_judging(req.problem_slug, user)
     tests = visible + hidden
-    result = judge_engine.judge(language, req.code, tests,
-                                reveal_count=len(visible),
-                                time_limit=row["time_limit_ms"] / 1000)
+    try:
+        with _judge_slot_or_429(request, user):
+            result = judge_engine.judge(language, req.code, tests,
+                                        reveal_count=len(visible),
+                                        time_limit=row["time_limit_ms"] / 1000)
+    except security_mod.RateLimitExceeded as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail=exc.message) from exc
     with db.connect() as conn:
         cur = conn.execute(
             "INSERT INTO submissions (user_id, problem_id, language, code, verdict,"
@@ -449,7 +506,8 @@ def submit(req: CodeRequest, request: Request) -> dict:
              result.memory_kb, source))
         submission_id = cur.lastrowid
         percentile = (platform_mod.runtime_percentile(
-            conn, row["id"], result.runtime_ms)
+            conn, row["id"], result.runtime_ms,
+            exclude_submission_id=submission_id)
             if result.verdict == "Accepted" else None)
     body = asdict(result)
     body["submission_id"] = submission_id
@@ -460,9 +518,14 @@ def submit(req: CodeRequest, request: Request) -> dict:
 
 @app.post("/api/custom")
 def custom_run(req: CustomRunRequest, request: Request) -> dict:
-    judge_actor(request)
+    user, _source = judge_actor(request)
     language, detection = resolve_language(req.language, req.code)
-    body = asdict(judge_engine.run_custom(language, req.code, req.stdin))
+    try:
+        with _judge_slot_or_429(request, user):
+            body = asdict(judge_engine.run_custom(language, req.code, req.stdin))
+    except security_mod.RateLimitExceeded as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail=exc.message) from exc
     body["language"] = language
     body["detection"] = detection
     return body
@@ -521,11 +584,14 @@ async def create_execution(req: ExecutionRequest, request: Request) -> dict:
                     extra = {"submission_id": cur.lastrowid}
                     if result["verdict"] == "Accepted":
                         extra["percentile"] = platform_mod.runtime_percentile(
-                            conn, problem_id, result.get("runtime_ms", 0))
+                            conn, problem_id, result.get("runtime_ms", 0),
+                            exclude_submission_id=cur.lastrowid)
                     return extra
     try:
         execution = streaming.manager.create(
-            owner=_owner_key(user), mode=req.mode, language=language,
+            owner=_owner_key(user),
+            rate_key=security_mod.actor_key(request, user),
+            mode=req.mode, language=language,
             code=req.code, stdin=req.stdin, interactive=req.interactive,
             tests=tests, time_limit=time_limit, on_complete=on_complete)
     except streaming.ExecutionRejected as exc:

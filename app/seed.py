@@ -112,9 +112,7 @@ def main() -> None:
         print(f"Removed {path}")
     counts = seed()
     print(f"Seeded: {counts}")
-    admin_pw = ("env CODEARENA_ADMIN_PASSWORD" if os.environ.get(
-        "CODEARENA_ADMIN_PASSWORD") else "Admin@123 (local default)")
-    print(f"Admin: admin@codearena.local / {admin_pw}")
+    print("Admin: admin@codearena.local / " + ("env CODEARENA_ADMIN_PASSWORD" if os.environ.get("CODEARENA_ADMIN_PASSWORD") else "Admin@123 (local default)"))
     print("Demo student: student@codearena.local / Student@123")
 
 
@@ -258,18 +256,21 @@ def _seed_v4(conn, admin_id):
              "Four problems, two hours. Score first, penalty breaks ties. "
              "Wrong submissions add 10 penalty minutes.",
              now - timedelta(minutes=30), now + timedelta(minutes=90),
-             10, 0, easy_medium),
+             10, 0, easy_medium, 1),  # Integrity Engine always-on
             ("grand-arena-1", "Grand Arena #1",
              "Five problems across all difficulties. Leaderboard freezes "
              "for the last 15 minutes.",
              now + timedelta(days=1), now + timedelta(days=1, hours=3),
-             10, 15, mixed),
+             10, 15, mixed, 1),
         ]
-        for slug, title, desc, starts, ends, penalty, freeze, pslugs in demos:
+        for slug, title, desc, starts, ends, penalty, freeze, pslugs, proctored in demos:
             cur = conn.execute(
                 "INSERT INTO contests (slug, title, description, starts_at,"
                 " ends_at, penalty_minutes, freeze_minutes, is_published,"
-                " created_by) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                " created_by, proctoring_enabled, proctor_mode,"
+                " proctor_max_warnings, proctor_camera_required,"
+                " proctor_fullscreen_required, proctor_copy_paste)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 'enforce', 3, 1, 1, 'block')",
                 (slug, title, desc, starts.strftime(fmt), ends.strftime(fmt),
                  penalty, freeze, admin_id))
             contest_id = cur.lastrowid
